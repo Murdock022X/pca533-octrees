@@ -108,7 +108,7 @@ def _run_pca(name, nsys_output, num_gpus, launcher, np_flag, lets):
         str(NSYS_BINARY), "profile",
         "-o", str(nsys_output),
         "--trace=cuda,nvtx",
-        "--nvtx-capture", "Initial",
+        "--backtrace=fp",
         str(PCA_BINARY), "--gpu", "--save", *lets_flag,
         str(PARTICLES_H5), name,
     ]

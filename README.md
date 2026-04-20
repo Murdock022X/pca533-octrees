@@ -22,12 +22,34 @@ git clone --recursive https://github.com/Murdock022X/pca533-octrees.git
 ### 1) Run octree build (GPU)
 
 ```bash
-cmake -S . -B build -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_CUDA_HOST_COMPILER=mpicxx -DCMAKE_CUDA_FLAGS="-I/usr/lib/x86_64-linux-gnu/openmpi/include" -DCMAKE_CXX_FLAGS="-I/usr/include/hdf5/serial" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGPU_DIRECT=ON -DCSTONE_WITH_HIP=OFF
+module load nvhpc-hpcx-cuda12/25.3
+
+cmake -S . -B build \
+  -DCMAKE_CXX_COMPILER=mpicxx \
+  -DCMAKE_CUDA_HOST_COMPILER=mpicxx \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCSTONE_WITH_GPU_AWARE_MPI=ON \
+  -DCSTONE_WITH_HIP=OFF
 
 cmake --build ./build -j
 
 mpirun -n 1 ./build/src/pca --gpu <dataset.h5> <group_name>
 ```
+
+Notes:
+
+- Always `module load nvhpc-hpcx-cuda12/25.3` (or the equivalent CUDA-aware MPI on your
+  system) **before** running CMake so that `mpicxx` at build time and `mpirun` at launch
+  time come from the same MPI stack. Mixing Cray MPICH at build time with HPC-X Open MPI
+  at launch time has been observed to segfault on A100 nodes (exit code 139) once
+  `CSTONE_WITH_GPU_AWARE_MPI=ON` device pointers cross the MPI boundary.
+- `CSTONE_WITH_GPU_AWARE_MPI=ON` replaces the deprecated `GPU_DIRECT=ON` option used in
+  older builds.
+- Do **not** pass `-I/usr/lib/x86_64-linux-gnu/openmpi/include` or
+  `-I/usr/include/hdf5/serial`; those are Debian/Ubuntu paths. On RHEL-based clusters
+  (e.g. Delta) they either silently do nothing or pull in a mismatched MPI/HDF5. CMake's
+  `find_package(HDF5)` locates HDF5 on its own, and CUDA picks up MPI include paths
+  through `mpicxx` as the CUDA host compiler.
 
 ### 2) Plot with matplotlib
 
