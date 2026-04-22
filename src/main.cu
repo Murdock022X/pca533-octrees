@@ -1,14 +1,29 @@
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <mpi.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "pcah5.hpp"
 #include "runner.hpp"
 
 namespace fs = std::filesystem;
+
+static int launcherExpectedSize() {
+  for (const char *var : {"OMPI_COMM_WORLD_SIZE", "PMIX_SIZE", "PMI_SIZE",
+                          "SLURM_NTASKS", "MV2_COMM_WORLD_SIZE"}) {
+    if (const char *v = std::getenv(var)) {
+      try {
+        return std::stoi(v);
+      } catch (...) {
+      }
+    }
+  }
+  return -1;
+}
 
 int main(int argc, char *argv[]) {
   auto printUsage = [&]() {
@@ -98,14 +113,41 @@ int main(int argc, char *argv[]) {
   int rank = 0, numRanks = 0;
   MPI_Comm_rank(MPI_COMM_WORLD, &rank);
   MPI_Comm_size(MPI_COMM_WORLD, &numRanks);
-  
+
+  int expected = launcherExpectedSize();
+  if (expected > 0 && expected != numRanks) {
+    if (rank == 0) {
+      std::cerr
+          << "FATAL: MPI stack mismatch detected.\n"
+          << "       Launcher expected " << expected
+          << " processes but MPI_COMM_WORLD has size " << numRanks << ".\n"
+          << "       This almost always means the binary was linked against a\n"
+          << "       different MPI than the one mpirun/srun is from.\n"
+          << "       Rebuild with the same module loaded that you launch with\n"
+          << "       (e.g. `module load nvhpc-hpcx-cuda12/25.3` before cmake).\n";
+    }
+    MPI_Abort(MPI_COMM_WORLD, 1);
+  }
+
+  char host[256] = {0};
+  gethostname(host, sizeof(host) - 1);
+
   int dev_count = 0;
   cudaError_t err = cudaGetDeviceCount(&dev_count);
 
-  std::cout << dev_count << " GPUs" << std::endl;
+  if (rank == 0) {
+    std::cout << "MPI world size: " << numRanks
+              << " (launcher expected: " << (expected > 0 ? std::to_string(expected) : std::string("unknown"))
+              << ")" << std::endl;
+  }
+  std::cout << "Rank " << rank << "/" << numRanks << " on " << host
+            << " sees " << dev_count << " GPUs" << std::endl;
 
-  cudaSetDevice(rank);
-  std::cout << "Rank " << rank << " setting device" << std::endl;
+  if (dev_count > 0) {
+    cudaSetDevice(rank % dev_count);
+    std::cout << "Rank " << rank << " setting device " << (rank % dev_count)
+              << std::endl;
+  }
 
   fs::path dataset_path(argv[positionalStart]);
   if (!fs::exists(dataset_path))

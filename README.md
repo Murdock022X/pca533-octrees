@@ -45,6 +45,11 @@ Notes:
   `CSTONE_WITH_GPU_AWARE_MPI=ON` device pointers cross the MPI boundary.
 - `CSTONE_WITH_GPU_AWARE_MPI=ON` replaces the deprecated `GPU_DIRECT=ON` option used in
   older builds.
+- Select the space-filling-curve kind at configure time with `-DPCA_SFC_KIND=hilbert`
+  (default) or `-DPCA_SFC_KIND=morton`. Morton (Z-order) decode is cheaper than
+  Hilbert, which can meaningfully reduce CPU time in cornerstone's peer-rank
+  discovery; Hilbert generally gives better locality for halo exchange. Rebuild
+  after changing this flag (the choice is baked into the binary).
 - Do **not** pass `-I/usr/lib/x86_64-linux-gnu/openmpi/include` or
   `-I/usr/include/hdf5/serial`; those are Debian/Ubuntu paths. On RHEL-based clusters
   (e.g. Delta) they either silently do nothing or pull in a mismatched MPI/HDF5. CMake's
