@@ -25,11 +25,14 @@ PLOT_SCRIPT = Path("scripts/plot_domain_octree.py")
 
 
 def _resolve_mpi_launcher():
-    """Return (launcher, np_flag) for the first MPI launcher found on PATH.
-    - mpirun / mpiexec (Open MPI, MPICH): -np
-    - srun (Cray PE / Slurm, e.g. Delta): -n
+    """Return (launcher, np_flag) for mpirun / mpiexec.
+
+    We deliberately do NOT fall back to srun: the HPC-X Open MPI on Delta is
+    not built with SLURM PMI/PMIx support, so direct `srun build/src/pca` aborts
+    in MPI_Init. Load the MPI module (e.g. `module load nvhpc-hpcx-cuda12/25.3`)
+    so mpirun is on PATH.
     """
-    for launcher, flag in (("mpirun", "-np"), ("mpiexec", "-np"), ("srun", "-n")):
+    for launcher, flag in (("mpirun", "-np"), ("mpiexec", "-np")):
         found = shutil.which(launcher)
         if found:
             return found, flag
@@ -181,7 +184,11 @@ def run_batches(generators, n_particles, scale_factors, rotations=None,
         sys.exit(1)
     launcher, np_flag = _resolve_mpi_launcher()
     if not launcher:
-        print("ERROR: no MPI launcher found (mpirun, mpiexec, or srun). Load an MPI module or run under Slurm.")
+        print("ERROR: mpirun/mpiexec not found on PATH.")
+        print("       Load an Open MPI / HPC-X module before running, e.g.:")
+        print("           module load nvhpc-hpcx-cuda12/25.3")
+        print("       (srun fallback is disabled because Delta's HPC-X Open MPI is")
+        print("        not built with SLURM PMI support and will abort in MPI_Init.)")
         sys.exit(1)
 
     dtype = np.dtype(dtype)

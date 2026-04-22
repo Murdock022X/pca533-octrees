@@ -23,7 +23,7 @@ run_batches(
         uniform_initial
     ],
     # n_particles=[1e8],
-    n_particles=[4e8],
+    n_particles=[1e9],
     scale_factors=[0.01],
     rotations=None,
     out_of_bounds='truncate',
