@@ -22,10 +22,12 @@ run_batches(
     generators=[
         uniform_initial
     ],
-    n_particles=[1e8],
+    # n_particles=[1e8],
+    n_particles=[4e8],
     scale_factors=[0.01],
     rotations=None,
     out_of_bounds='truncate',
     num_gpus=2,
-    lets=True
+    lets=True,
+    dtype='float32',  # 'float32' (matches pca Real) or 'float64'
 )

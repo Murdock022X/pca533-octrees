@@ -6,25 +6,29 @@ import matplotlib.pyplot as plt
 import numpy as np
 import h5py as h5
 
-def uniform_initial(n):
+def _as_dtype(arrs, dtype):
+    dtype = np.dtype(dtype)
+    return tuple(np.asarray(a, dtype=dtype) for a in arrs)
+
+def uniform_initial(n, dtype=np.float64):
     x = np.random.uniform(-1, 1, n)
     y = np.random.uniform(-1, 1, n)
     z = np.random.uniform(-1, 1, n)
-    return x, y, z
+    return _as_dtype((x, y, z), dtype)
 
-def normal_initial(n):
+def normal_initial(n, dtype=np.float64):
     x = np.random.normal(size=n)
     y = np.random.normal(size=n)
     z = np.random.normal(size=n)
-    return x, y, z
+    return _as_dtype((x, y, z), dtype)
 
-def rectangular_initial(n):
+def rectangular_initial(n, dtype=np.float64):
     x = np.random.uniform(-0.1, 0.1, n)
     y = np.random.uniform(-0.1, 0.1, n)
     z = np.random.uniform(-1, 1, n)
-    return x, y, z
+    return _as_dtype((x, y, z), dtype)
 
-def pancake_initial(n):
+def pancake_initial(n, dtype=np.float64):
     r = np.random.normal(scale = .3, size = n)
     r = np.clip(r, -1, 1)
     r = np.abs(r)
@@ -33,9 +37,9 @@ def pancake_initial(n):
     x = r * np.cos(t)
     y = r * np.sin(t)
     z = np.random.uniform(-0.05, 0.05, n)
-    return x,y,z
+    return _as_dtype((x, y, z), dtype)
 
-def pancake_initial_tilted(n):
+def pancake_initial_tilted(n, dtype=np.float64):
     r = np.random.normal(scale = .3, size = n)
     r = np.clip(r, -1, 1)
     r = np.abs(r)
@@ -44,9 +48,9 @@ def pancake_initial_tilted(n):
     x = r * np.cos(t)
     y = r * np.sin(t)
     z = x
-    return x,y,z
+    return _as_dtype((x, y, z), dtype)
 
-def spherical_initial(n):
+def spherical_initial(n, dtype=np.float64):
     r = np.random.normal(scale = .3, size = n)
     r = np.clip(r, -1, 1)
     r = np.abs(r)
@@ -57,28 +61,28 @@ def spherical_initial(n):
     x = r * np.sin(phi) * np.cos(theta)
     y = r * np.sin(phi) * np.sin(theta)
     z = r * np.cos(phi)
-    return x,y,z
+    return _as_dtype((x, y, z), dtype)
 
-def filament_z_initial(n):
+def filament_z_initial(n, dtype=np.float64):
     t = np.random.uniform(-1, 1, n)
     x = np.zeros(n)
     y = np.zeros(n)
     z = t
-    return x,y,z
+    return _as_dtype((x, y, z), dtype)
 
-def filament_yz_initial(n):
+def filament_yz_initial(n, dtype=np.float64):
     t = np.random.uniform(-1, 1, n)
     x = np.zeros(n)
     y = t
     z = t
-    return x,y,z
+    return _as_dtype((x, y, z), dtype)
 
-def filament_xyz_initial(n):
+def filament_xyz_initial(n, dtype=np.float64):
     t = np.random.uniform(-1, 1, n)
     x = t
     y = t
     z = t
-    return x,y,z
+    return _as_dtype((x, y, z), dtype)
 
 # In[2]:
 
@@ -109,11 +113,11 @@ def plot_3d(x,y,z):
     plt.tight_layout()
     plt.show()
 
-def perturb(sz,scale):
+def perturb(sz, scale, dtype=np.float64):
     x = np.random.uniform(low=-scale, high=scale, size=sz)
     y = np.random.uniform(low=-scale, high=scale, size=sz)
     z = np.random.uniform(low=-scale, high=scale, size=sz)
-    return x, y, z
+    return _as_dtype((x, y, z), dtype)
 
 
 def _format_particle_count(n):

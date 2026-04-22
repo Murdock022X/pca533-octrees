@@ -46,7 +46,7 @@ def _name_to_folder(name):
 
 
 # Plan all configs (names + metadata) without generating any particle data
-def _plan(generators, n_particles, scale_factors, rotations, out_of_bounds):
+def _plan(generators, n_particles, scale_factors, rotations, out_of_bounds, dtype):
     if rotations is None:
         rotations = [(0, 0, 0)]
     has_nontrivial_rot = any(any(r != 0 for r in rot) for rot in rotations)
@@ -71,6 +71,7 @@ def _plan(generators, n_particles, scale_factors, rotations, out_of_bounds):
                         "scale": scale, "rot": rot,
                         "is_rotated": is_rotated,
                         "out_of_bounds": out_of_bounds,
+                        "dtype": dtype,
                     })
     return configs
 
@@ -78,24 +79,30 @@ def _plan(generators, n_particles, scale_factors, rotations, out_of_bounds):
 # Generate one distribution and write it into an open h5 file
 def _generate_one(f, cfg):
     name = cfg["name"]
-    print(f"  Generating {name} ...", end=" ", flush=True)
-    x, y, z = cfg["gen"](cfg["n"])
+    dtype = np.dtype(cfg["dtype"])
+    print(f"  Generating {name} (dtype={dtype.name}) ...", end=" ", flush=True)
+    x, y, z = cfg["gen"](cfg["n"], dtype=dtype)
     if cfg["is_rotated"]:
-        coords = _rotation_matrix(*cfg["rot"]) @ np.stack([x, y, z])
+        R = _rotation_matrix(*cfg["rot"]).astype(dtype, copy=False)
+        coords = R @ np.stack([x, y, z])
         x, y, z = coords[0], coords[1], coords[2]
         if cfg["out_of_bounds"] == "truncate":
             x, y, z = np.clip(x, -1, 1), np.clip(y, -1, 1), np.clip(z, -1, 1)
         elif cfg["out_of_bounds"] == "remove":
             mask = (np.abs(x) <= 1) & (np.abs(y) <= 1) & (np.abs(z) <= 1)
             x, y, z = x[mask], y[mask], z[mask]
-    px, py, pz = perturb(len(x), cfg["scale"])
+        # np.clip / boolean-indexing may up-cast on some numpy versions; enforce dtype
+        x = np.asarray(x, dtype=dtype)
+        y = np.asarray(y, dtype=dtype)
+        z = np.asarray(z, dtype=dtype)
+    px, py, pz = perturb(len(x), cfg["scale"], dtype=dtype)
     g = f.create_group(name)
-    g.create_dataset("ix", data=x)
-    g.create_dataset("iy", data=y)
-    g.create_dataset("iz", data=z)
-    g.create_dataset("px", data=px)
-    g.create_dataset("py", data=py)
-    g.create_dataset("pz", data=pz)
+    g.create_dataset("ix", data=x, dtype=dtype)
+    g.create_dataset("iy", data=y, dtype=dtype)
+    g.create_dataset("iz", data=z, dtype=dtype)
+    g.create_dataset("px", data=px, dtype=dtype)
+    g.create_dataset("py", data=py, dtype=dtype)
+    g.create_dataset("pz", data=pz, dtype=dtype)
     print("done", flush=True)
 
 
@@ -164,7 +171,8 @@ def _generate_plots(name, output_folder):
 
 # Lazily generate distributions in batches, profile, plot, clean up
 def run_batches(generators, n_particles, scale_factors, rotations=None,
-                out_of_bounds="truncate", batch_size=5, num_gpus=1, lets=False):
+                out_of_bounds="truncate", batch_size=5, num_gpus=1, lets=False,
+                dtype="float32"):
     if not PCA_BINARY.exists():
         print(f"ERROR: {PCA_BINARY} not found. Build the project first.")
         sys.exit(1)
@@ -176,12 +184,14 @@ def run_batches(generators, n_particles, scale_factors, rotations=None,
         print("ERROR: no MPI launcher found (mpirun, mpiexec, or srun). Load an MPI module or run under Slurm.")
         sys.exit(1)
 
-    configs = _plan(generators, n_particles, scale_factors, rotations, out_of_bounds)
+    dtype = np.dtype(dtype)
+    configs = _plan(generators, n_particles, scale_factors, rotations, out_of_bounds, dtype)
     total = len(configs)
     n_batches = (total + batch_size - 1) // batch_size
     print(f"Total configurations: {total}")
     print(f"Batch size: {batch_size}")
     print(f"Number of batches: {n_batches}")
+    print(f"Particle dtype: {dtype.name}")
     print(f"MPI launcher: {launcher} {np_flag} {num_gpus}  (lets={'on' if lets else 'off'})")
 
     for batch_start in range(0, total, batch_size):
