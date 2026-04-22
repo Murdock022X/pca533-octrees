@@ -23,11 +23,13 @@ run_batches(
         uniform_initial
     ],
     # n_particles=[1e8],
-    n_particles=[1e9],
+    n_particles=[1e8],
     scale_factors=[0.01],
     rotations=None,
     out_of_bounds='truncate',
     num_gpus=2,
     lets=True,
-    dtype='float32',  # 'float32' (matches pca Real) or 'float64'
+    dtype='float32',   # 'float32' (matches pca Real) or 'float64'
+    flamegraph=True,  # True: wrap pca in perf record + build per-rank flamegraph SVGs
+                       # (replaces nsys for that run). Needs FlameGraph scripts at ~/FlameGraph.
 )

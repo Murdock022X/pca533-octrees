@@ -3,6 +3,7 @@
 
 import glob as globmod
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,11 @@ NSYS_BINARY = Path(shutil.which("nsys") or "/opt/nvidia/hpc_sdk/Linux_x86_64/25.
 PARTICLES_H5 = Path("particles.h5")
 OUTPUTS_DIR = Path("outputs")
 PLOT_SCRIPT = Path("scripts/plot_domain_octree.py")
+
+# FlameGraph scripts: https://github.com/brendangregg/FlameGraph
+FLAMEGRAPH_DIR = Path.home() / "FlameGraph"
+STACKCOLLAPSE_PL = FLAMEGRAPH_DIR / "stackcollapse-perf.pl"
+FLAMEGRAPH_PL = FLAMEGRAPH_DIR / "flamegraph.pl"
 
 
 def _resolve_mpi_launcher():
@@ -109,19 +115,39 @@ def _generate_one(f, cfg):
     print("done", flush=True)
 
 
-# Run pca under nsys
-def _run_pca(name, nsys_output, num_gpus, launcher, np_flag, lets):
+def _perf_data_path(name, rank):
+    return Path(f"{name}.perf.rank{rank}.data")
+
+
+# Run pca under nsys (default) or under perf record (flamegraph mode)
+def _run_pca(name, nsys_output, num_gpus, launcher, np_flag, lets, flamegraph=False):
     bind_flag = ["--bind-to", "none"] if Path(launcher).name in ("mpirun", "mpiexec") else []
     lets_flag = ["--lets"] if lets else []
-    cmd = [
-        launcher, np_flag, str(num_gpus), *bind_flag,
-        str(NSYS_BINARY), "profile",
-        "-o", str(nsys_output),
-        "--trace=cuda,nvtx",
-        "--backtrace=fp",
-        str(PCA_BINARY), "--gpu", "--save", *lets_flag,
-        str(PARTICLES_H5), name,
-    ]
+    pca_cmd = [str(PCA_BINARY), "--gpu", "--save", *lets_flag, str(PARTICLES_H5), name]
+
+    if flamegraph:
+        # Open MPI's %q{VAR} is only honored by a few flags (e.g. --output-filename),
+        # not as general arg substitution. Use a per-rank shell that expands
+        # $OMPI_COMM_WORLD_RANK itself, with a fallback to PMI_RANK for MPICH/Slurm.
+        pca_quoted = " ".join(shlex.quote(x) for x in pca_cmd)
+        shell_cmd = (
+            f'RANK="${{OMPI_COMM_WORLD_RANK:-${{PMI_RANK:-0}}}}"; '
+            f'exec perf record -F 99 --call-graph dwarf,8192 '
+            f'-o {shlex.quote(name)}.perf.rank"$RANK".data '
+            f'{pca_quoted}'
+        )
+        wrapper = ["bash", "-c", shell_cmd]
+        cmd = [launcher, np_flag, str(num_gpus), *bind_flag, *wrapper]
+    else:
+        wrapper = [
+            str(NSYS_BINARY), "profile",
+            "-o", str(nsys_output),
+            "--trace=cuda,nvtx",
+            "--backtrace=fp",
+            "--force-overwrite", "true",
+        ]
+        cmd = [launcher, np_flag, str(num_gpus), *bind_flag, *wrapper, *pca_cmd]
+
     print(f"  $ {' '.join(cmd)}", flush=True)
     result = subprocess.run(cmd)
     return result.returncode
@@ -134,6 +160,52 @@ def _collect_nsys_rep(nsys_output, output_folder):
         dest = output_folder / Path(rep).name
         print(f"  Moving {rep} -> {dest}", flush=True)
         shutil.move(rep, str(dest))
+
+
+# Turn per-rank perf.data files into SVG flamegraphs in output_folder.
+def _build_flamegraphs(name, num_gpus, output_folder, keep_perf_data=False):
+    if not STACKCOLLAPSE_PL.exists() or not FLAMEGRAPH_PL.exists():
+        print(f"  WARNING: FlameGraph scripts not found under {FLAMEGRAPH_DIR}")
+        print(f"           Clone https://github.com/brendangregg/FlameGraph to {FLAMEGRAPH_DIR}")
+        print(f"           Leaving raw perf.data files in place.")
+        return
+    if shutil.which("perf") is None:
+        print("  WARNING: `perf` not on PATH; leaving raw perf.data files in place.")
+        return
+
+    for rank in range(num_gpus):
+        perf_data = _perf_data_path(name, rank)
+        if not perf_data.exists():
+            print(f"  No {perf_data} found (rank {rank}), skipping flamegraph")
+            continue
+
+        script_path = perf_data.with_suffix(".script")
+        folded_path = perf_data.with_suffix(".folded")
+        svg_path = output_folder / f"flamegraph_{name}_rank{rank}.svg"
+
+        print(f"  Building {svg_path.name} ...", end=" ", flush=True)
+        try:
+            with script_path.open("w") as f, \
+                 open(script_path.with_suffix(".err"), "w") as ferr:
+                subprocess.run(["perf", "script", "-i", str(perf_data)],
+                               stdout=f, stderr=ferr, check=True)
+            with folded_path.open("w") as f:
+                subprocess.run([str(STACKCOLLAPSE_PL), str(script_path)],
+                               stdout=f, check=True)
+            with svg_path.open("w") as f:
+                subprocess.run([str(FLAMEGRAPH_PL),
+                                "--title", f"{name} rank {rank}",
+                                str(folded_path)],
+                               stdout=f, check=True)
+            print("done", flush=True)
+        except subprocess.CalledProcessError as e:
+            print(f"FAILED (rc={e.returncode})", flush=True)
+        finally:
+            script_path.unlink(missing_ok=True)
+            script_path.with_suffix(".err").unlink(missing_ok=True)
+            folded_path.unlink(missing_ok=True)
+            if not keep_perf_data:
+                perf_data.unlink(missing_ok=True)
 
 
 # Generate octree plots from any h5 files the pca binary wrote to outputs/
@@ -175,7 +247,7 @@ def _generate_plots(name, output_folder):
 # Lazily generate distributions in batches, profile, plot, clean up
 def run_batches(generators, n_particles, scale_factors, rotations=None,
                 out_of_bounds="truncate", batch_size=5, num_gpus=1, lets=False,
-                dtype="float32"):
+                dtype="float32", flamegraph=False, keep_perf_data=False):
     if not PCA_BINARY.exists():
         print(f"ERROR: {PCA_BINARY} not found. Build the project first.")
         sys.exit(1)
@@ -200,6 +272,15 @@ def run_batches(generators, n_particles, scale_factors, rotations=None,
     print(f"Number of batches: {n_batches}")
     print(f"Particle dtype: {dtype.name}")
     print(f"MPI launcher: {launcher} {np_flag} {num_gpus}  (lets={'on' if lets else 'off'})")
+    print(f"Profiler: {'perf+flamegraph' if flamegraph else 'nsys'}")
+    if flamegraph:
+        if shutil.which("perf") is None:
+            print("ERROR: flamegraph=True but `perf` is not on PATH.")
+            sys.exit(1)
+        if not STACKCOLLAPSE_PL.exists() or not FLAMEGRAPH_PL.exists():
+            print(f"WARNING: FlameGraph scripts missing at {FLAMEGRAPH_DIR};")
+            print(f"         clone https://github.com/brendangregg/FlameGraph there.")
+            print(f"         Runs will still capture perf.data; SVGs will be skipped.")
 
     for batch_start in range(0, total, batch_size):
         batch = configs[batch_start : batch_start + batch_size]
@@ -221,11 +302,15 @@ def run_batches(generators, n_particles, scale_factors, rotations=None,
 
             print(f"\n--- {name} ---")
             nsys_output = Path(name)
-            rc = _run_pca(name, nsys_output, num_gpus, launcher, np_flag, lets)
+            rc = _run_pca(name, nsys_output, num_gpus, launcher, np_flag, lets,
+                          flamegraph=flamegraph)
             if rc != 0:
                 print(f"  WARNING: pca exited with code {rc}")
             _generate_plots(name, folder)
-            _collect_nsys_rep(nsys_output, folder)
+            if flamegraph:
+                _build_flamegraphs(name, num_gpus, folder, keep_perf_data=keep_perf_data)
+            else:
+                _collect_nsys_rep(nsys_output, folder)
 
         print(f"\nCleaning up {PARTICLES_H5} ...")
         PARTICLES_H5.unlink(missing_ok=True)
