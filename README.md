@@ -48,13 +48,25 @@ Notes:
 - Select the space-filling-curve kind at configure time with `-DPCA_SFC_KIND=hilbert`
   (default) or `-DPCA_SFC_KIND=morton`. Morton (Z-order) decode is cheaper than
   Hilbert, which can meaningfully reduce CPU time in cornerstone's peer-rank
-  discovery; Hilbert generally gives better locality for halo exchange. Rebuild
-  after changing this flag (the choice is baked into the binary).
+  discovery.
+- Select the SFC key bit width at configure time with `-DPCA_KEY_BITS=64` (default,
+  max octree level 21, grid resolution 2^21 per axis) or `-DPCA_KEY_BITS=32` (max
+  octree level 10, grid resolution 2^10 = 1024 per axis). Cornerstone
+  only specializes 32-bit and 64-bit widths.
 - Do **not** pass `-I/usr/lib/x86_64-linux-gnu/openmpi/include` or
   `-I/usr/include/hdf5/serial`; those are Debian/Ubuntu paths. On RHEL-based clusters
   (e.g. Delta) they either silently do nothing or pull in a mismatched MPI/HDF5. CMake's
   `find_package(HDF5)` locates HDF5 on its own, and CUDA picks up MPI include paths
   through `mpicxx` as the CUDA host compiler.
+
+#### Build configuration matrix
+
+| Configure command                                            | Curve   | Key type   | Max octree level | Grid resolution per axis |
+| ------------------------------------------------------------ | ------- | ---------- | ---------------- | ------------------------ |
+| `cmake -S . -B build`                                        | Hilbert | `uint64_t` | 21               | 2^21 = 2,097,152         |
+| `cmake -S . -B build -DPCA_SFC_KIND=morton`                  | Morton  | `uint64_t` | 21               | 2^21 = 2,097,152         |
+| `cmake -S . -B build -DPCA_KEY_BITS=32`                      | Hilbert | `uint32_t` | 10               | 2^10 = 1,024             |
+| `cmake -S . -B build -DPCA_SFC_KIND=morton -DPCA_KEY_BITS=32` | Morton  | `uint32_t` | 10               | 2^10 = 1,024             |
 
 ### 2) Plot with matplotlib
 
