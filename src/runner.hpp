@@ -2,11 +2,24 @@
 
 #include "pcah5.hpp"
 #include <highfive/H5File.hpp>
+#include <cstdint>
 #include <string>
 #include <filesystem>
 
 using Real = float;
-using KeyType = uint64_t;
+
+#ifndef PCA_KEY_BITS
+#define PCA_KEY_BITS 64
+#endif
+
+#if PCA_KEY_BITS == 32
+using KeyType = std::uint32_t;
+#elif PCA_KEY_BITS == 64
+using KeyType = std::uint64_t;
+#else
+#error "PCA_KEY_BITS must be 32 or 64"
+#endif
+
 namespace fs = std::filesystem;
 
 std::pair<double, double> runnerCpu(const std::vector<KeyType> &keys, const std::vector<Real> &ix,

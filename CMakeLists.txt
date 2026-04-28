@@ -24,6 +24,20 @@ else()
         "PCA_SFC_KIND must be 'hilbert' or 'morton', got: ${PCA_SFC_KIND}")
 endif()
 
+set(PCA_KEY_BITS "64" CACHE STRING
+    "Bit width of SFC keys used by cornerstone: 32 or 64")
+set_property(CACHE PCA_KEY_BITS PROPERTY STRINGS 32 64)
+if(PCA_KEY_BITS STREQUAL "32")
+    add_compile_definitions(PCA_KEY_BITS=32)
+    message(STATUS "PCA key width: 32 bits (max octree level 10)")
+elseif(PCA_KEY_BITS STREQUAL "64")
+    add_compile_definitions(PCA_KEY_BITS=64)
+    message(STATUS "PCA key width: 64 bits (max octree level 21)")
+else()
+    message(FATAL_ERROR
+        "PCA_KEY_BITS must be '32' or '64', got: ${PCA_KEY_BITS}")
+endif()
+
 find_package(HDF5 REQUIRED COMPONENTS C CXX)
 
 add_subdirectory(src)
