@@ -45,13 +45,47 @@ def _resolve_mpi_launcher():
     return None, None
 
 
-# Derive hierarchical folder path from a distribution name
-def _name_to_folder(name):
+# CMake defaults (mirror CMakeLists.txt). Used as a fallback if CMakeCache.txt
+# is missing or predates the PCA_SFC_KIND / PCA_KEY_BITS flags.
+_DEFAULT_SFC_KIND = "hilbert"
+_DEFAULT_KEY_BITS = "64"
+
+
+# Read PCA_SFC_KIND and PCA_KEY_BITS from the CMake cache so output folders
+# reflect the SFC and key width the linked binary was actually built with.
+def _read_build_config(build_dir=BUILD_DIR):
+    cache = Path(build_dir) / "CMakeCache.txt"
+    sfc_kind = _DEFAULT_SFC_KIND
+    key_bits = _DEFAULT_KEY_BITS
+    if not cache.exists():
+        print(f"  WARNING: {cache} not found; "
+              f"assuming {sfc_kind}/{key_bits}-bit keys for output paths")
+        return sfc_kind, key_bits
+    try:
+        text = cache.read_text()
+    except OSError as e:
+        print(f"  WARNING: could not read {cache}: {e}; "
+              f"assuming {sfc_kind}/{key_bits}-bit keys for output paths")
+        return sfc_kind, key_bits
+    m_kind = re.search(r'^PCA_SFC_KIND(?::[^=]+)?=(.+)$', text, re.MULTILINE)
+    m_bits = re.search(r'^PCA_KEY_BITS(?::[^=]+)?=(.+)$', text, re.MULTILINE)
+    if m_kind:
+        sfc_kind = m_kind.group(1).strip().lower()
+    if m_bits:
+        key_bits = m_bits.group(1).strip()
+    return sfc_kind, key_bits
+
+
+# Derive hierarchical folder path from a distribution name.
+# Layout: outputs/<dist>/<sfc>_<bits>/<scale>/<n>/<num_gpus>
+def _name_to_folder(name, num_gpus, sfc_kind, key_bits):
+    sfc_seg = f"{sfc_kind}_{key_bits}"
+    gpu_seg = f"{num_gpus}_gpus"
     match = re.match(r'^(.+?)_(s[^_]+)_(n.+)$', name)
     if match:
         dist_part, scale_part, n_part = match.groups()
-        return OUTPUTS_DIR / dist_part / scale_part / n_part
-    return OUTPUTS_DIR / name
+        return OUTPUTS_DIR / dist_part / sfc_seg / scale_part / n_part / gpu_seg
+    return OUTPUTS_DIR / name / sfc_seg / gpu_seg
 
 
 # Plan all configs (names + metadata) without generating any particle data
@@ -182,6 +216,7 @@ def _build_flamegraphs(name, num_gpus, output_folder, keep_perf_data=False):
         script_path = perf_data.with_suffix(".script")
         folded_path = perf_data.with_suffix(".folded")
         svg_path = output_folder / f"flamegraph_{name}_rank{rank}.svg"
+        folded_keep_path = output_folder / f"flamegraph_{name}_rank{rank}.folded"
 
         print(f"  Building {svg_path.name} ...", end=" ", flush=True)
         try:
@@ -197,6 +232,7 @@ def _build_flamegraphs(name, num_gpus, output_folder, keep_perf_data=False):
                                 "--title", f"{name} rank {rank}",
                                 str(folded_path)],
                                stdout=f, check=True)
+            shutil.move(str(folded_path), str(folded_keep_path))
             print("done", flush=True)
         except subprocess.CalledProcessError as e:
             print(f"FAILED (rc={e.returncode})", flush=True)
@@ -264,6 +300,7 @@ def run_batches(generators, n_particles, scale_factors, rotations=None,
         sys.exit(1)
 
     dtype = np.dtype(dtype)
+    sfc_kind, key_bits = _read_build_config()
     configs = _plan(generators, n_particles, scale_factors, rotations, out_of_bounds, dtype)
     total = len(configs)
     n_batches = (total + batch_size - 1) // batch_size
@@ -272,6 +309,8 @@ def run_batches(generators, n_particles, scale_factors, rotations=None,
     print(f"Number of batches: {n_batches}")
     print(f"Particle dtype: {dtype.name}")
     print(f"MPI launcher: {launcher} {np_flag} {num_gpus}  (lets={'on' if lets else 'off'})")
+    print(f"Build config (from CMakeCache.txt): SFC={sfc_kind}, key_bits={key_bits}")
+    print(f"Output folder layout: {OUTPUTS_DIR}/<dist>/{sfc_kind}_{key_bits}/<scale>/<n>/{num_gpus}_gpus")
     print(f"Profiler: {'perf+flamegraph' if flamegraph else 'nsys'}")
     if flamegraph:
         if shutil.which("perf") is None:
@@ -297,7 +336,7 @@ def run_batches(generators, n_particles, scale_factors, rotations=None,
 
         for cfg in batch:
             name = cfg["name"]
-            folder = _name_to_folder(name)
+            folder = _name_to_folder(name, num_gpus, sfc_kind, key_bits)
             folder.mkdir(parents=True, exist_ok=True)
 
             print(f"\n--- {name} ---")
