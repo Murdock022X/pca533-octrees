@@ -1,0 +1,2526 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" width="1200" height="678" onload="init(evt)" viewBox="0 0 1200 678" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples. -->
+<!-- NOTES:  -->
+<defs>
+	<linearGradient id="background" y1="0" y2="1" x1="0" x2="0" >
+		<stop stop-color="#eeeeee" offset="5%" />
+		<stop stop-color="#eeeeb0" offset="95%" />
+	</linearGradient>
+</defs>
+<style type="text/css">
+	text { font-family:Verdana; font-size:12px; fill:rgb(0,0,0); }
+	#search, #ignorecase { opacity:0.1; cursor:pointer; }
+	#search:hover, #search.show, #ignorecase:hover, #ignorecase.show { opacity:1; }
+	#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+	#title { text-anchor:middle; font-size:17px}
+	#unzoom { cursor:pointer; }
+	#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+	.hide { display:none; }
+	.parent { opacity:0.5; }
+</style>
+<script type="text/ecmascript">
+<![CDATA[
+	"use strict";
+	var details, searchbtn, unzoombtn, matchedtxt, svg, searching, currentSearchTerm, ignorecase, ignorecaseBtn;
+	function init(evt) {
+		details = document.getElementById("details").firstChild;
+		searchbtn = document.getElementById("search");
+		ignorecaseBtn = document.getElementById("ignorecase");
+		unzoombtn = document.getElementById("unzoom");
+		matchedtxt = document.getElementById("matched");
+		svg = document.getElementsByTagName("svg")[0];
+		searching = 0;
+		currentSearchTerm = null;
+
+		// use GET parameters to restore a flamegraphs state.
+		var params = get_params();
+		if (params.x && params.y)
+			zoom(find_group(document.querySelector('[x="' + params.x + '"][y="' + params.y + '"]')));
+                if (params.s) search(params.s);
+	}
+
+	// event listeners
+	window.addEventListener("click", function(e) {
+		var target = find_group(e.target);
+		if (target) {
+			if (target.nodeName == "a") {
+				if (e.ctrlKey === false) return;
+				e.preventDefault();
+			}
+			if (target.classList.contains("parent")) unzoom(true);
+			zoom(target);
+			if (!document.querySelector('.parent')) {
+				// we have basically done a clearzoom so clear the url
+				var params = get_params();
+				if (params.x) delete params.x;
+				if (params.y) delete params.y;
+				history.replaceState(null, null, parse_params(params));
+				unzoombtn.classList.add("hide");
+				return;
+			}
+
+			// set parameters for zoom state
+			var el = target.querySelector("rect");
+			if (el && el.attributes && el.attributes.y && el.attributes._orig_x) {
+				var params = get_params()
+				params.x = el.attributes._orig_x.value;
+				params.y = el.attributes.y.value;
+				history.replaceState(null, null, parse_params(params));
+			}
+		}
+		else if (e.target.id == "unzoom") clearzoom();
+		else if (e.target.id == "search") search_prompt();
+		else if (e.target.id == "ignorecase") toggle_ignorecase();
+	}, false)
+
+	// mouse-over for info
+	// show
+	window.addEventListener("mouseover", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = "Function: " + g_to_text(target);
+	}, false)
+
+	// clear
+	window.addEventListener("mouseout", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = ' ';
+	}, false)
+
+	// ctrl-F for search
+	// ctrl-I to toggle case-sensitive search
+	window.addEventListener("keydown",function (e) {
+		if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+			e.preventDefault();
+			search_prompt();
+		}
+		else if (e.ctrlKey && e.keyCode === 73) {
+			e.preventDefault();
+			toggle_ignorecase();
+		}
+	}, false)
+
+	// functions
+	function get_params() {
+		var params = {};
+		var paramsarr = window.location.search.substr(1).split('&');
+		for (var i = 0; i < paramsarr.length; ++i) {
+			var tmp = paramsarr[i].split("=");
+			if (!tmp[0] || !tmp[1]) continue;
+			params[tmp[0]]  = decodeURIComponent(tmp[1]);
+		}
+		return params;
+	}
+	function parse_params(params) {
+		var uri = "?";
+		for (var key in params) {
+			uri += key + '=' + encodeURIComponent(params[key]) + '&';
+		}
+		if (uri.slice(-1) == "&")
+			uri = uri.substring(0, uri.length - 1);
+		if (uri == '?')
+			uri = window.location.href.split('?')[0];
+		return uri;
+	}
+	function find_child(node, selector) {
+		var children = node.querySelectorAll(selector);
+		if (children.length) return children[0];
+	}
+	function find_group(node) {
+		var parent = node.parentElement;
+		if (!parent) return;
+		if (parent.id == "frames") return node;
+		return find_group(parent);
+	}
+	function orig_save(e, attr, val) {
+		if (e.attributes["_orig_" + attr] != undefined) return;
+		if (e.attributes[attr] == undefined) return;
+		if (val == undefined) val = e.attributes[attr].value;
+		e.setAttribute("_orig_" + attr, val);
+	}
+	function orig_load(e, attr) {
+		if (e.attributes["_orig_"+attr] == undefined) return;
+		e.attributes[attr].value = e.attributes["_orig_" + attr].value;
+		e.removeAttribute("_orig_"+attr);
+	}
+	function g_to_text(e) {
+		var text = find_child(e, "title").firstChild.nodeValue;
+		return (text)
+	}
+	function g_to_func(e) {
+		var func = g_to_text(e);
+		// if there's any manipulation we want to do to the function
+		// name before it's searched, do it here before returning.
+		return (func);
+	}
+	function update_text(e) {
+		var r = find_child(e, "rect");
+		var t = find_child(e, "text");
+		var w = parseFloat(r.attributes.width.value) -3;
+		var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+		t.attributes.x.value = parseFloat(r.attributes.x.value) + 3;
+
+		// Smaller than this size won't fit anything
+		if (w < 2 * 12 * 0.59) {
+			t.textContent = "";
+			return;
+		}
+
+		t.textContent = txt;
+		var sl = t.getSubStringLength(0, txt.length);
+		// check if only whitespace or if we can fit the entire string into width w
+		if (/^ *$/.test(txt) || sl < w)
+			return;
+
+		// this isn't perfect, but gives a good starting point
+		// and avoids calling getSubStringLength too often
+		var start = Math.floor((w/sl) * txt.length);
+		for (var x = start; x > 0; x = x-2) {
+			if (t.getSubStringLength(0, x + 2) <= w) {
+				t.textContent = txt.substring(0, x) + "..";
+				return;
+			}
+		}
+		t.textContent = "";
+	}
+
+	// zoom
+	function zoom_reset(e) {
+		if (e.attributes != undefined) {
+			orig_load(e, "x");
+			orig_load(e, "width");
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_reset(c[i]);
+		}
+	}
+	function zoom_child(e, x, ratio) {
+		if (e.attributes != undefined) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = (parseFloat(e.attributes.x.value) - x - 10) * ratio + 10;
+				if (e.tagName == "text")
+					e.attributes.x.value = find_child(e.parentNode, "rect[x]").attributes.x.value + 3;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseFloat(e.attributes.width.value) * ratio;
+			}
+		}
+
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_child(c[i], x - 10, ratio);
+		}
+	}
+	function zoom_parent(e) {
+		if (e.attributes) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = 10;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseInt(svg.width.baseVal.value) - (10 * 2);
+			}
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_parent(c[i]);
+		}
+	}
+	function zoom(node) {
+		var attr = find_child(node, "rect").attributes;
+		var width = parseFloat(attr.width.value);
+		var xmin = parseFloat(attr.x.value);
+		var xmax = parseFloat(xmin + width);
+		var ymin = parseFloat(attr.y.value);
+		var ratio = (svg.width.baseVal.value - 2 * 10) / width;
+
+		// XXX: Workaround for JavaScript float issues (fix me)
+		var fudge = 0.0001;
+
+		unzoombtn.classList.remove("hide");
+
+		var el = document.getElementById("frames").children;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var a = find_child(e, "rect").attributes;
+			var ex = parseFloat(a.x.value);
+			var ew = parseFloat(a.width.value);
+			var upstack;
+			// Is it an ancestor
+			if (0 == 0) {
+				upstack = parseFloat(a.y.value) > ymin;
+			} else {
+				upstack = parseFloat(a.y.value) < ymin;
+			}
+			if (upstack) {
+				// Direct ancestor
+				if (ex <= xmin && (ex+ew+fudge) >= xmax) {
+					e.classList.add("parent");
+					zoom_parent(e);
+					update_text(e);
+				}
+				// not in current path
+				else
+					e.classList.add("hide");
+			}
+			// Children maybe
+			else {
+				// no common path
+				if (ex < xmin || ex + fudge >= xmax) {
+					e.classList.add("hide");
+				}
+				else {
+					zoom_child(e, xmin, ratio);
+					update_text(e);
+				}
+			}
+		}
+		search();
+	}
+	function unzoom(dont_update_text) {
+		unzoombtn.classList.add("hide");
+		var el = document.getElementById("frames").children;
+		for(var i = 0; i < el.length; i++) {
+			el[i].classList.remove("parent");
+			el[i].classList.remove("hide");
+			zoom_reset(el[i]);
+			if(!dont_update_text) update_text(el[i]);
+		}
+		search();
+	}
+	function clearzoom() {
+		unzoom();
+
+		// remove zoom state
+		var params = get_params();
+		if (params.x) delete params.x;
+		if (params.y) delete params.y;
+		history.replaceState(null, null, parse_params(params));
+	}
+
+	// search
+	function toggle_ignorecase() {
+		ignorecase = !ignorecase;
+		if (ignorecase) {
+			ignorecaseBtn.classList.add("show");
+		} else {
+			ignorecaseBtn.classList.remove("show");
+		}
+		reset_search();
+		search();
+	}
+	function reset_search() {
+		var el = document.querySelectorAll("#frames rect");
+		for (var i = 0; i < el.length; i++) {
+			orig_load(el[i], "fill")
+		}
+		var params = get_params();
+		delete params.s;
+		history.replaceState(null, null, parse_params(params));
+	}
+	function search_prompt() {
+		if (!searching) {
+			var term = prompt("Enter a search term (regexp " +
+			    "allowed, eg: ^ext4_)"
+			    + (ignorecase ? ", ignoring case" : "")
+			    + "\nPress Ctrl-i to toggle case sensitivity", "");
+			if (term != null) search(term);
+		} else {
+			reset_search();
+			searching = 0;
+			currentSearchTerm = null;
+			searchbtn.classList.remove("show");
+			searchbtn.firstChild.nodeValue = "Search"
+			matchedtxt.classList.add("hide");
+			matchedtxt.firstChild.nodeValue = ""
+		}
+	}
+	function search(term) {
+		if (term) currentSearchTerm = term;
+		if (currentSearchTerm === null) return;
+
+		var re = new RegExp(currentSearchTerm, ignorecase ? 'i' : '');
+		var el = document.getElementById("frames").children;
+		var matches = new Object();
+		var maxwidth = 0;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var func = g_to_func(e);
+			var rect = find_child(e, "rect");
+			if (func == null || rect == null)
+				continue;
+
+			// Save max width. Only works as we have a root frame
+			var w = parseFloat(rect.attributes.width.value);
+			if (w > maxwidth)
+				maxwidth = w;
+
+			if (func.match(re)) {
+				// highlight
+				var x = parseFloat(rect.attributes.x.value);
+				orig_save(rect, "fill");
+				rect.attributes.fill.value = "rgb(230,0,230)";
+
+				// remember matches
+				if (matches[x] == undefined) {
+					matches[x] = w;
+				} else {
+					if (w > matches[x]) {
+						// overwrite with parent
+						matches[x] = w;
+					}
+				}
+				searching = 1;
+			}
+		}
+		if (!searching)
+			return;
+		var params = get_params();
+		params.s = currentSearchTerm;
+		history.replaceState(null, null, parse_params(params));
+
+		searchbtn.classList.add("show");
+		searchbtn.firstChild.nodeValue = "Reset Search";
+
+		// calculate percent matched, excluding vertical overlap
+		var count = 0;
+		var lastx = -1;
+		var lastw = 0;
+		var keys = Array();
+		for (k in matches) {
+			if (matches.hasOwnProperty(k))
+				keys.push(k);
+		}
+		// sort the matched frames by their x location
+		// ascending, then width descending
+		keys.sort(function(a, b){
+			return a - b;
+		});
+		// Step through frames saving only the biggest bottom-up frames
+		// thanks to the sort order. This relies on the tree property
+		// where children are always smaller than their parents.
+		var fudge = 0.0001;	// JavaScript floating point
+		for (var k in keys) {
+			var x = parseFloat(keys[k]);
+			var w = matches[keys[k]];
+			if (x >= lastx + lastw - fudge) {
+				count += w;
+				lastx = x;
+				lastw = w;
+			}
+		}
+		// display matched percent
+		matchedtxt.classList.remove("hide");
+		var pct = 100 * count / maxwidth;
+		if (pct != 100) pct = pct.toFixed(1)
+		matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+	}
+]]>
+</script>
+<rect x="0.0" y="0" width="1200.0" height="678.0" fill="url(#background)"  />
+<text id="title" x="600.00" y="24" >uniform_s0p01_n500m rank 0</text>
+<text id="details" x="10.00" y="661" > </text>
+<text id="unzoom" x="10.00" y="24" class="hide">Reset Zoom</text>
+<text id="search" x="1090.00" y="24" >Search</text>
+<text id="ignorecase" x="1174.00" y="24" >ic</text>
+<text id="matched" x="1090.00" y="661" > </text>
+<g id="frames">
+<g >
+<title>_dl_init (8,894,656 samples, 0.01%)</title><rect x="40.2" y="213" width="0.1" height="15.0" fill="rgb(225,96,23)" rx="2" ry="2" />
+<text  x="43.16" y="223.5" ></text>
+</g>
+<g >
+<title>sscanf (6,224,017 samples, 0.01%)</title><rect x="40.9" y="293" width="0.1" height="15.0" fill="rgb(242,170,40)" rx="2" ry="2" />
+<text  x="43.89" y="303.5" ></text>
+</g>
+<g >
+<title>ompi_mpi_init (57,148,693 samples, 0.09%)</title><rect x="40.2" y="517" width="1.1" height="15.0" fill="rgb(240,164,39)" rx="2" ry="2" />
+<text  x="43.16" y="527.5" ></text>
+</g>
+<g >
+<title>std::_Tuple_impl&lt;0ul, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt; &gt;::_Tuple_impl&lt;std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, void&gt; (4,437,044,432 samples, 7.36%)</title><rect x="843.1" y="485" width="86.8" height="15.0" fill="rgb(248,197,47)" rx="2" ry="2" />
+<text  x="846.08" y="495.5" >std::_Tupl..</text>
+</g>
+<g >
+<title>[unknown] (144,397,181 samples, 0.24%)</title><rect x="642.9" y="245" width="2.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="645.87" y="255.5" ></text>
+</g>
+<g >
+<title>[unknown] (339,820,451 samples, 0.56%)</title><rect x="923.3" y="229" width="6.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="926.25" y="239.5" ></text>
+</g>
+<g >
+<title>uct_gdr_copy_md_create (12,627,747 samples, 0.02%)</title><rect x="40.6" y="309" width="0.3" height="15.0" fill="rgb(247,196,46)" rx="2" ry="2" />
+<text  x="43.65" y="319.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="405" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="415.5" ></text>
+</g>
+<g >
+<title>mca_base_component_repository_open (13,087,874 samples, 0.02%)</title><rect x="40.2" y="405" width="0.2" height="15.0" fill="rgb(220,71,17)" rx="2" ry="2" />
+<text  x="43.16" y="415.5" ></text>
+</g>
+<g >
+<title>mca_pml_ucx_component_init (6,224,017 samples, 0.01%)</title><rect x="40.9" y="485" width="0.1" height="15.0" fill="rgb(251,216,51)" rx="2" ry="2" />
+<text  x="43.89" y="495.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,535,331 samples, 0.05%)</title><rect x="647.6" y="405" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="650.60" y="415.5" ></text>
+</g>
+<g >
+<title>pthread_once@plt (32,453,699 samples, 0.05%)</title><rect x="699.4" y="325" width="0.6" height="15.0" fill="rgb(240,161,38)" rx="2" ry="2" />
+<text  x="702.40" y="335.5" ></text>
+</g>
+<g >
+<title>do_dlopen (13,087,874 samples, 0.02%)</title><rect x="40.2" y="373" width="0.2" height="15.0" fill="rgb(239,159,38)" rx="2" ry="2" />
+<text  x="43.16" y="383.5" ></text>
+</g>
+<g >
+<title>_dl_catch_error (13,087,874 samples, 0.02%)</title><rect x="40.2" y="325" width="0.2" height="15.0" fill="rgb(223,83,20)" rx="2" ry="2" />
+<text  x="43.16" y="335.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,327,477 samples, 0.05%)</title><rect x="640.8" y="277" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="643.81" y="287.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,819,133 samples, 0.01%)</title><rect x="40.2" y="37" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.16" y="47.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,086,859,709 samples, 8.44%)</title><rect x="1087.5" y="469" width="99.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1090.49" y="479.5" >[unknown]</text>
+</g>
+<g >
+<title>ucm_cudamem_install (12,627,747 samples, 0.02%)</title><rect x="40.6" y="229" width="0.3" height="15.0" fill="rgb(205,0,0)" rx="2" ry="2" />
+<text  x="43.65" y="239.5" ></text>
+</g>
+<g >
+<title>[unknown] (529,128,141 samples, 0.88%)</title><rect x="941.3" y="325" width="10.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="944.30" y="335.5" ></text>
+</g>
+<g >
+<title>uct_cuda_ipc_iface_get_max_get_zcopy (6,224,017 samples, 0.01%)</title><rect x="40.9" y="389" width="0.1" height="15.0" fill="rgb(217,59,14)" rx="2" ry="2" />
+<text  x="43.89" y="399.5" ></text>
+</g>
+<g >
+<title>libcudart_static_ff466e58390a44a174cd1b2084ede65f6033356c (1,191,712,292 samples, 1.98%)</title><rect x="648.2" y="469" width="23.4" height="15.0" fill="rgb(244,179,42)" rx="2" ry="2" />
+<text  x="651.23" y="479.5" >l..</text>
+</g>
+<g >
+<title>_Tuple_impl (2,253,239,539 samples, 3.74%)</title><rect x="843.1" y="437" width="44.1" height="15.0" fill="rgb(210,25,6)" rx="2" ry="2" />
+<text  x="846.08" y="447.5" >_Tup..</text>
+</g>
+<g >
+<title>[unknown] (1,578,514,194 samples, 2.62%)</title><rect x="41.3" y="501" width="30.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="44.28" y="511.5" >[u..</text>
+</g>
+<g >
+<title>_dl_catch_exception (16,772,763 samples, 0.03%)</title><rect x="1189.6" y="533" width="0.4" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="1192.63" y="543.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,881,634,430 samples, 3.12%)</title><rect x="850.4" y="373" width="36.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="853.36" y="383.5" >[un..</text>
+</g>
+<g >
+<title>[unknown] (473,012,799 samples, 0.78%)</title><rect x="899.6" y="293" width="9.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="902.64" y="303.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,835,072 samples, 0.02%)</title><rect x="379.5" y="405" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="382.47" y="415.5" ></text>
+</g>
+<g >
+<title>[unknown] (904,202,575 samples, 1.50%)</title><rect x="54.5" y="373" width="17.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="57.47" y="383.5" ></text>
+</g>
+<g >
+<title>[unknown] (434,327,788 samples, 0.72%)</title><rect x="900.4" y="277" width="8.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="903.40" y="287.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,536,558 samples, 0.05%)</title><rect x="704.5" y="405" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="707.49" y="415.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,455,546,704 samples, 2.41%)</title><rect x="671.6" y="373" width="28.4" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="674.55" y="383.5" >[l..</text>
+</g>
+<g >
+<title>dl_open_worker (16,772,763 samples, 0.03%)</title><rect x="1189.6" y="469" width="0.4" height="15.0" fill="rgb(236,145,34)" rx="2" ry="2" />
+<text  x="1192.63" y="479.5" ></text>
+</g>
+<g >
+<title>[unknown] (407,402,117 samples, 0.68%)</title><rect x="921.9" y="261" width="8.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="924.93" y="271.5" ></text>
+</g>
+<g >
+<title>mca_base_framework_components_register (19,105,895 samples, 0.03%)</title><rect x="40.2" y="453" width="0.3" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="43.16" y="463.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,237,011,980 samples, 2.05%)</title><rect x="406.6" y="453" width="24.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="409.58" y="463.5" >[..</text>
+</g>
+<g >
+<title>[unknown] (4,359,723,409 samples, 7.23%)</title><rect x="974.7" y="373" width="85.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="977.70" y="383.5" >[unknown]</text>
+</g>
+<g >
+<title>start_thread (19,256,704 samples, 0.03%)</title><rect x="1187.9" y="581" width="0.4" height="15.0" fill="rgb(212,34,8)" rx="2" ry="2" />
+<text  x="1190.89" y="591.5" ></text>
+</g>
+<g >
+<title>clock_gettime@@GLIBC_2.17 (97,522,843 samples, 0.16%)</title><rect x="669.6" y="373" width="2.0" height="15.0" fill="rgb(250,209,50)" rx="2" ry="2" />
+<text  x="672.64" y="383.5" ></text>
+</g>
+<g >
+<title>cudaStreamSynchronize (143,011,325 samples, 0.24%)</title><rect x="376.7" y="437" width="2.8" height="15.0" fill="rgb(217,58,14)" rx="2" ry="2" />
+<text  x="379.67" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,018,458,826 samples, 1.69%)</title><rect x="410.9" y="437" width="19.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="413.86" y="447.5" ></text>
+</g>
+<g >
+<title>main (58,618,655,675 samples, 97.20%)</title><rect x="40.0" y="549" width="1147.0" height="15.0" fill="rgb(243,179,42)" rx="2" ry="2" />
+<text  x="43.04" y="559.5" >main</text>
+</g>
+<g >
+<title>[unknown] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="213" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="433.79" y="223.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,621,872,371 samples, 2.69%)</title><rect x="399.1" y="485" width="31.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="402.05" y="495.5" >[u..</text>
+</g>
+<g >
+<title>[unknown] (1,218,179,895 samples, 2.02%)</title><rect x="16.2" y="453" width="23.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="19.21" y="463.5" >[..</text>
+</g>
+<g >
+<title>[unknown] (88,613,534 samples, 0.15%)</title><rect x="885.4" y="181" width="1.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="888.44" y="191.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,427,701,065 samples, 2.37%)</title><rect x="12.1" y="485" width="27.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="15.11" y="495.5" >[..</text>
+</g>
+<g >
+<title>[unknown] (1,560,985,267 samples, 2.59%)</title><rect x="41.6" y="469" width="30.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="44.62" y="479.5" >[u..</text>
+</g>
+<g >
+<title>sscanf (10,254,317 samples, 0.02%)</title><rect x="1189.6" y="341" width="0.2" height="15.0" fill="rgb(242,170,40)" rx="2" ry="2" />
+<text  x="1192.63" y="351.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="341" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.79" y="351.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,162,221,987 samples, 1.93%)</title><rect x="17.3" y="437" width="22.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="20.30" y="447.5" >[..</text>
+</g>
+<g >
+<title>runnerGpu (5,510,866,753 samples, 9.14%)</title><rect x="705.1" y="501" width="107.9" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="708.13" y="511.5" >runnerGpu</text>
+</g>
+<g >
+<title>libcudart_static_141dba5462e92d2cffd1abc474df476c510a3a8c (32,535,331 samples, 0.05%)</title><rect x="647.6" y="437" width="0.6" height="15.0" fill="rgb(216,52,12)" rx="2" ry="2" />
+<text  x="650.60" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (3,723,691,971 samples, 6.17%)</title><rect x="740.1" y="309" width="72.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="743.10" y="319.5" >[unknown]</text>
+</g>
+<g >
+<title>ucm_mmap_install (5,819,133 samples, 0.01%)</title><rect x="40.2" y="133" width="0.1" height="15.0" fill="rgb(225,93,22)" rx="2" ry="2" />
+<text  x="43.16" y="143.5" ></text>
+</g>
+<g >
+<title>[unknown] (9,186,076 samples, 0.02%)</title><rect x="40.7" y="117" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.71" y="127.5" ></text>
+</g>
+<g >
+<title>do_lookup_x (43,034,361 samples, 0.07%)</title><rect x="1187.0" y="485" width="0.9" height="15.0" fill="rgb(245,187,44)" rx="2" ry="2" />
+<text  x="1190.05" y="495.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,455,546,704 samples, 2.41%)</title><rect x="671.6" y="389" width="28.4" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="674.55" y="399.5" >[l..</text>
+</g>
+<g >
+<title>[unknown] (555,532,089 samples, 0.92%)</title><rect x="898.0" y="325" width="10.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="901.03" y="335.5" ></text>
+</g>
+<g >
+<title>[unknown] (12,627,747 samples, 0.02%)</title><rect x="40.6" y="133" width="0.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.65" y="143.5" ></text>
+</g>
+<g >
+<title>runnerGpu (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="581" width="1.2" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="1191.27" y="591.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,835,072 samples, 0.02%)</title><rect x="379.5" y="373" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="382.47" y="383.5" ></text>
+</g>
+<g >
+<title>[unknown] (4,486,414,230 samples, 7.44%)</title><rect x="725.2" y="341" width="87.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="728.17" y="351.5" >[unknown]</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (69,915,875 samples, 0.12%)</title><rect x="72.2" y="421" width="1.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="75.16" y="431.5" ></text>
+</g>
+<g >
+<title>mca_base_component_find (13,087,874 samples, 0.02%)</title><rect x="40.2" y="437" width="0.2" height="15.0" fill="rgb(229,111,26)" rx="2" ry="2" />
+<text  x="43.16" y="447.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,536,558 samples, 0.05%)</title><rect x="704.5" y="325" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="707.49" y="335.5" ></text>
+</g>
+<g >
+<title>[unknown] (402,984,218 samples, 0.67%)</title><rect x="943.8" y="293" width="7.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="946.77" y="303.5" ></text>
+</g>
+<g >
+<title>open_components (18,375,093 samples, 0.03%)</title><rect x="40.5" y="453" width="0.4" height="15.0" fill="rgb(229,111,26)" rx="2" ry="2" />
+<text  x="43.53" y="463.5" ></text>
+</g>
+<g >
+<title>vector (1,111,548,474 samples, 1.84%)</title><rect x="929.9" y="485" width="21.8" height="15.0" fill="rgb(206,6,1)" rx="2" ry="2" />
+<text  x="932.90" y="495.5" >v..</text>
+</g>
+<g >
+<title>[unknown] (812,083,546 samples, 1.35%)</title><rect x="914.0" y="405" width="15.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="917.01" y="415.5" ></text>
+</g>
+<g >
+<title>[unknown] (330,672,757 samples, 0.55%)</title><rect x="945.2" y="277" width="6.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="948.18" y="287.5" ></text>
+</g>
+<g >
+<title>std::_Tuple_impl&lt;2ul, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt; &gt;::_Tuple_impl&lt;std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, void&gt; (4,437,044,432 samples, 7.36%)</title><rect x="843.1" y="469" width="86.8" height="15.0" fill="rgb(242,172,41)" rx="2" ry="2" />
+<text  x="846.08" y="479.5" >std::_Tupl..</text>
+</g>
+<g >
+<title>mca_base_framework_open (37,480,988 samples, 0.06%)</title><rect x="40.2" y="501" width="0.7" height="15.0" fill="rgb(251,214,51)" rx="2" ry="2" />
+<text  x="43.16" y="511.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (24,794,271 samples, 0.04%)</title><rect x="376.7" y="325" width="0.5" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="379.67" y="335.5" ></text>
+</g>
+<g >
+<title>__vfscanf_internal (6,224,017 samples, 0.01%)</title><rect x="40.9" y="277" width="0.1" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="43.89" y="287.5" ></text>
+</g>
+<g >
+<title>[unknown] (2,809,146,952 samples, 4.66%)</title><rect x="1132.1" y="373" width="54.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1135.06" y="383.5" >[unkn..</text>
+</g>
+<g >
+<title>ucm_cuMemAlloc_v2 (9,292,763 samples, 0.02%)</title><rect x="430.8" y="453" width="0.2" height="15.0" fill="rgb(230,116,27)" rx="2" ry="2" />
+<text  x="433.79" y="463.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="213" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="223.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,503,154,482 samples, 2.49%)</title><rect x="10.6" y="581" width="29.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="13.63" y="591.5" >[u..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,835,072 samples, 0.02%)</title><rect x="379.5" y="357" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="382.47" y="367.5" ></text>
+</g>
+<g >
+<title>_dl_start (44,307,188 samples, 0.07%)</title><rect x="1187.0" y="581" width="0.9" height="15.0" fill="rgb(237,151,36)" rx="2" ry="2" />
+<text  x="1190.02" y="591.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,492,279,826 samples, 2.47%)</title><rect x="10.8" y="517" width="29.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="13.84" y="527.5" >[u..</text>
+</g>
+<g >
+<title>_commitfn (15,568,016 samples, 0.03%)</title><rect x="1187.9" y="533" width="0.3" height="15.0" fill="rgb(237,151,36)" rx="2" ry="2" />
+<text  x="1190.94" y="543.5" ></text>
+</g>
+<g >
+<title>ucp_init_version (18,375,093 samples, 0.03%)</title><rect x="40.5" y="405" width="0.4" height="15.0" fill="rgb(250,210,50)" rx="2" ry="2" />
+<text  x="43.53" y="415.5" ></text>
+</g>
+<g >
+<title>ucp_fill_tl_md (18,375,093 samples, 0.03%)</title><rect x="40.5" y="357" width="0.4" height="15.0" fill="rgb(223,87,20)" rx="2" ry="2" />
+<text  x="43.53" y="367.5" ></text>
+</g>
+<g >
+<title>cstone::DeviceVector&lt;unsigned int&gt;::DeviceVector (14,835,072 samples, 0.02%)</title><rect x="379.5" y="485" width="0.3" height="15.0" fill="rgb(208,17,4)" rx="2" ry="2" />
+<text  x="382.47" y="495.5" ></text>
+</g>
+<g >
+<title>[unknown] (2,171,750,624 samples, 3.60%)</title><rect x="1144.5" y="325" width="42.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1147.53" y="335.5" >[unk..</text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="165" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="175.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (69,915,875 samples, 0.12%)</title><rect x="72.2" y="373" width="1.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="75.16" y="383.5" ></text>
+</g>
+<g >
+<title>clock_gettime@@GLIBC_2.17 (118,217,054 samples, 0.20%)</title><rect x="377.2" y="325" width="2.3" height="15.0" fill="rgb(250,209,50)" rx="2" ry="2" />
+<text  x="380.16" y="335.5" ></text>
+</g>
+<g >
+<title>gather (1,455,546,704 samples, 2.41%)</title><rect x="671.6" y="485" width="28.4" height="15.0" fill="rgb(211,29,7)" rx="2" ry="2" />
+<text  x="674.55" y="495.5" >ga..</text>
+</g>
+<g >
+<title>[unknown] (781,814,504 samples, 1.30%)</title><rect x="827.8" y="341" width="15.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="830.79" y="351.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,535,331 samples, 0.05%)</title><rect x="647.6" y="373" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="650.60" y="383.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,513,210,952 samples, 2.51%)</title><rect x="10.4" y="597" width="29.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="13.43" y="607.5" >[u..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,252,564 samples, 0.02%)</title><rect x="376.7" y="293" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="379.67" y="303.5" ></text>
+</g>
+<g >
+<title>[unknown] (2,352,693,754 samples, 3.90%)</title><rect x="1014.0" y="277" width="46.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1016.97" y="287.5" >[unk..</text>
+</g>
+<g >
+<title>[unknown] (5,494,665,584 samples, 9.11%)</title><rect x="705.4" y="453" width="107.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="708.44" y="463.5" >[unknown]</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (10,941,441,927 samples, 18.14%)</title><rect x="431.6" y="325" width="214.1" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="434.60" y="335.5" >[libcuda.so.570.148.08]</text>
+</g>
+<g >
+<title>ucp_add_component_resources (18,375,093 samples, 0.03%)</title><rect x="40.5" y="373" width="0.4" height="15.0" fill="rgb(234,137,32)" rx="2" ry="2" />
+<text  x="43.53" y="383.5" ></text>
+</g>
+<g >
+<title>_dl_relocate_object (6,518,446 samples, 0.01%)</title><rect x="1189.8" y="421" width="0.2" height="15.0" fill="rgb(231,120,28)" rx="2" ry="2" />
+<text  x="1192.83" y="431.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,490,682,068 samples, 9.10%)</title><rect x="705.5" y="437" width="107.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="708.52" y="447.5" >[unknown]</text>
+</g>
+<g >
+<title>[unknown] (646,041,249 samples, 1.07%)</title><rect x="830.4" y="309" width="12.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="833.44" y="319.5" ></text>
+</g>
+<g >
+<title>__snprintf (12,184,842 samples, 0.02%)</title><rect x="41.0" y="325" width="0.3" height="15.0" fill="rgb(225,94,22)" rx="2" ry="2" />
+<text  x="44.04" y="335.5" ></text>
+</g>
+<g >
+<title>[unknown] (2,703,516,675 samples, 4.48%)</title><rect x="1007.1" y="293" width="52.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1010.10" y="303.5" >[unkn..</text>
+</g>
+<g >
+<title>ucs_init (8,894,656 samples, 0.01%)</title><rect x="40.2" y="181" width="0.1" height="15.0" fill="rgb(245,184,44)" rx="2" ry="2" />
+<text  x="43.16" y="191.5" ></text>
+</g>
+<g >
+<title>[unknown] (8,545,229 samples, 0.01%)</title><rect x="72.0" y="293" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="75.00" y="303.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,079,170,355 samples, 1.79%)</title><rect x="866.1" y="277" width="21.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="869.06" y="287.5" ></text>
+</g>
+<g >
+<title>PMPI_Init (57,148,693 samples, 0.09%)</title><rect x="40.2" y="533" width="1.1" height="15.0" fill="rgb(237,149,35)" rx="2" ry="2" />
+<text  x="43.16" y="543.5" ></text>
+</g>
+<g >
+<title>[unknown] (651,411,699 samples, 1.08%)</title><rect x="896.2" y="373" width="12.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="899.15" y="383.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (771,490,881 samples, 1.28%)</title><rect x="654.5" y="325" width="15.1" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="657.55" y="335.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,141,942,703 samples, 1.89%)</title><rect x="864.8" y="293" width="22.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="867.83" y="303.5" >[..</text>
+</g>
+<g >
+<title>[unknown] (1,344,986,074 samples, 2.23%)</title><rect x="860.9" y="325" width="26.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="863.86" y="335.5" >[..</text>
+</g>
+<g >
+<title>_dl_catch_error (16,772,763 samples, 0.03%)</title><rect x="1189.6" y="549" width="0.4" height="15.0" fill="rgb(223,83,20)" rx="2" ry="2" />
+<text  x="1192.63" y="559.5" ></text>
+</g>
+<g >
+<title>_IO_no_init (12,184,842 samples, 0.02%)</title><rect x="41.0" y="293" width="0.3" height="15.0" fill="rgb(246,190,45)" rx="2" ry="2" />
+<text  x="44.04" y="303.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (11,038,699,060 samples, 18.30%)</title><rect x="431.6" y="341" width="216.0" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="434.60" y="351.5" >[libcuda.so.570.148.08]</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,536,558 samples, 0.05%)</title><rect x="704.5" y="389" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="707.49" y="399.5" ></text>
+</g>
+<g >
+<title>ucs_module_load_one (16,772,763 samples, 0.03%)</title><rect x="1189.6" y="597" width="0.4" height="15.0" fill="rgb(243,178,42)" rx="2" ry="2" />
+<text  x="1192.63" y="607.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="149" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="159.5" ></text>
+</g>
+<g >
+<title>[unknown] (36,006,466 samples, 0.06%)</title><rect x="71.5" y="325" width="0.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="74.46" y="335.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,067,232,415 samples, 1.77%)</title><rect x="676.0" y="325" width="20.9" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="678.98" y="335.5" ></text>
+</g>
+<g >
+<title>_dl_relocate_object (43,034,361 samples, 0.07%)</title><rect x="1187.0" y="517" width="0.9" height="15.0" fill="rgb(231,120,28)" rx="2" ry="2" />
+<text  x="1190.05" y="527.5" ></text>
+</g>
+<g >
+<title>runner (56,907,106,842 samples, 94.36%)</title><rect x="73.5" y="533" width="1113.5" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="76.53" y="543.5" >runner</text>
+</g>
+<g >
+<title>[unknown] (3,288,362,483 samples, 5.45%)</title><rect x="995.7" y="325" width="64.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="998.66" y="335.5" >[unknown]</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="357" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="367.5" ></text>
+</g>
+<g >
+<title>ucm_bistro_patch (12,627,747 samples, 0.02%)</title><rect x="40.6" y="197" width="0.3" height="15.0" fill="rgb(218,63,15)" rx="2" ry="2" />
+<text  x="43.65" y="207.5" ></text>
+</g>
+<g >
+<title>[unknown] (196,725,031 samples, 0.33%)</title><rect x="1183.2" y="277" width="3.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1186.18" y="287.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (143,011,325 samples, 0.24%)</title><rect x="376.7" y="405" width="2.8" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="379.67" y="415.5" ></text>
+</g>
+<g >
+<title>cudaStreamSynchronize (1,455,546,704 samples, 2.41%)</title><rect x="671.6" y="437" width="28.4" height="15.0" fill="rgb(217,58,14)" rx="2" ry="2" />
+<text  x="674.55" y="447.5" >cu..</text>
+</g>
+<g >
+<title>uct_cuda_ipc_get_device_nvlinks (6,224,017 samples, 0.01%)</title><rect x="40.9" y="373" width="0.1" height="15.0" fill="rgb(249,204,48)" rx="2" ry="2" />
+<text  x="43.89" y="383.5" ></text>
+</g>
+<g >
+<title>[unknown] (10,541,707 samples, 0.02%)</title><rect x="377.0" y="245" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="379.95" y="255.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,706,700,916 samples, 2.83%)</title><rect x="1153.6" y="293" width="33.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1156.63" y="303.5" >[u..</text>
+</g>
+<g >
+<title>libcudart_static_5449a5077e9603031b6d1a024d25647afd27a0ba (69,915,875 samples, 0.12%)</title><rect x="72.2" y="453" width="1.3" height="15.0" fill="rgb(252,219,52)" rx="2" ry="2" />
+<text  x="75.16" y="463.5" ></text>
+</g>
+<g >
+<title>all (60,306,074,152 samples, 100%)</title><rect x="10.0" y="629" width="1180.0" height="15.0" fill="rgb(213,39,9)" rx="2" ry="2" />
+<text  x="13.00" y="639.5" ></text>
+</g>
+<g >
+<title>pthread_mutex_lock@@GLIBC_2.2.5 (97,257,133 samples, 0.16%)</title><rect x="645.7" y="325" width="1.9" height="15.0" fill="rgb(244,179,42)" rx="2" ry="2" />
+<text  x="648.69" y="335.5" ></text>
+</g>
+<g >
+<title>_dl_catch_exception (16,772,763 samples, 0.03%)</title><rect x="1189.6" y="485" width="0.4" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="1192.63" y="495.5" ></text>
+</g>
+<g >
+<title>[unknown] (658,807,094 samples, 1.09%)</title><rect x="938.8" y="373" width="12.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="941.76" y="383.5" ></text>
+</g>
+<g >
+<title>mca_pml_base_select (6,224,017 samples, 0.01%)</title><rect x="40.9" y="501" width="0.1" height="15.0" fill="rgb(237,149,35)" rx="2" ry="2" />
+<text  x="43.89" y="511.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,402,639,749 samples, 8.96%)</title><rect x="954.3" y="421" width="105.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="957.29" y="431.5" >[unknown]</text>
+</g>
+<g >
+<title>hwloc_discover (13,443,688 samples, 0.02%)</title><rect x="41.0" y="421" width="0.3" height="15.0" fill="rgb(230,115,27)" rx="2" ry="2" />
+<text  x="44.01" y="431.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,191,712,292 samples, 1.98%)</title><rect x="648.2" y="453" width="23.4" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="651.23" y="463.5" >[..</text>
+</g>
+<g >
+<title>summarize (12,184,842 samples, 0.02%)</title><rect x="41.0" y="357" width="0.3" height="15.0" fill="rgb(224,90,21)" rx="2" ry="2" />
+<text  x="44.04" y="367.5" ></text>
+</g>
+<g >
+<title>sequenceGpu (32,536,558 samples, 0.05%)</title><rect x="704.5" y="485" width="0.6" height="15.0" fill="rgb(239,158,37)" rx="2" ry="2" />
+<text  x="707.49" y="495.5" ></text>
+</g>
+<g >
+<title>[unknown] (10,541,707 samples, 0.02%)</title><rect x="377.0" y="293" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="379.95" y="303.5" ></text>
+</g>
+<g >
+<title>[unknown] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="261" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="433.79" y="271.5" ></text>
+</g>
+<g >
+<title>[unknown] (63,506,956 samples, 0.11%)</title><rect x="811.7" y="261" width="1.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="814.71" y="271.5" ></text>
+</g>
+<g >
+<title>[unknown] (10,541,707 samples, 0.02%)</title><rect x="377.0" y="277" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="379.95" y="287.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,535,331 samples, 0.05%)</title><rect x="647.6" y="389" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="650.60" y="399.5" ></text>
+</g>
+<g >
+<title>ucm_event_install (12,627,747 samples, 0.02%)</title><rect x="40.6" y="245" width="0.3" height="15.0" fill="rgb(206,7,1)" rx="2" ry="2" />
+<text  x="43.65" y="255.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,569,850,144 samples, 2.60%)</title><rect x="41.4" y="485" width="30.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="44.45" y="495.5" >[u..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,589,813 samples, 0.11%)</title><rect x="72.3" y="277" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="75.25" y="287.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,191,712,292 samples, 1.98%)</title><rect x="648.2" y="421" width="23.4" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="651.23" y="431.5" >[..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (901,601,199 samples, 1.50%)</title><rect x="652.0" y="341" width="17.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="655.00" y="351.5" ></text>
+</g>
+<g >
+<title>[unknown] (22,262,146 samples, 0.04%)</title><rect x="929.5" y="213" width="0.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="932.47" y="223.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,652,532 samples, 0.11%)</title><rect x="640.2" y="293" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="643.18" y="303.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,245,963,955 samples, 2.07%)</title><rect x="47.8" y="421" width="24.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="50.78" y="431.5" >[..</text>
+</g>
+<g >
+<title>_Tuple_impl (7,085,710,002 samples, 11.75%)</title><rect x="813.0" y="501" width="138.7" height="15.0" fill="rgb(210,25,6)" rx="2" ry="2" />
+<text  x="816.01" y="511.5" >_Tuple_impl</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (68,938,617 samples, 0.11%)</title><rect x="72.2" y="309" width="1.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="75.17" y="319.5" ></text>
+</g>
+<g >
+<title>pca (60,306,074,152 samples, 100.00%)</title><rect x="10.0" y="613" width="1180.0" height="15.0" fill="rgb(223,86,20)" rx="2" ry="2" />
+<text  x="13.00" y="623.5" >pca</text>
+</g>
+<g >
+<title>std::_Tuple_impl&lt;2ul, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt; &gt;::_Tuple_impl&lt;std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, void&gt; (1,073,402,977 samples, 1.78%)</title><rect x="908.9" y="437" width="21.0" height="15.0" fill="rgb(242,172,41)" rx="2" ry="2" />
+<text  x="911.90" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (4,859,684,421 samples, 8.06%)</title><rect x="964.9" y="389" width="95.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="967.91" y="399.5" >[unknown]</text>
+</g>
+<g >
+<title>_dl_catch_exception (13,087,874 samples, 0.02%)</title><rect x="40.2" y="309" width="0.2" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="43.16" y="319.5" ></text>
+</g>
+<g >
+<title>thrust::THRUST_200700_800_860_900_NS::detail::vector_base&lt;int, util::uninitialized_allocator&lt;int&gt; &gt;::append (32,535,331 samples, 0.05%)</title><rect x="647.6" y="469" width="0.6" height="15.0" fill="rgb(215,49,11)" rx="2" ry="2" />
+<text  x="650.60" y="479.5" ></text>
+</g>
+<g >
+<title>__strdup (15,568,016 samples, 0.03%)</title><rect x="1187.9" y="485" width="0.3" height="15.0" fill="rgb(232,125,29)" rx="2" ry="2" />
+<text  x="1190.94" y="495.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="405" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.79" y="415.5" ></text>
+</g>
+<g >
+<title>[unknown] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="229" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="433.79" y="239.5" ></text>
+</g>
+<g >
+<title>[unknown] (642,173,486 samples, 1.06%)</title><rect x="896.3" y="357" width="12.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="899.33" y="367.5" ></text>
+</g>
+<g >
+<title>[unknown] (8,182,743 samples, 0.01%)</title><rect x="812.8" y="229" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="815.80" y="239.5" ></text>
+</g>
+<g >
+<title>_dl_sysdep_start (44,297,242 samples, 0.07%)</title><rect x="1187.0" y="549" width="0.9" height="15.0" fill="rgb(234,137,32)" rx="2" ry="2" />
+<text  x="1190.02" y="559.5" ></text>
+</g>
+<g >
+<title>libcudart_static_901c335edfe2e89188fa6b8fe3e2a2194ad05bff (11,071,151,169 samples, 18.36%)</title><rect x="431.0" y="485" width="216.6" height="15.0" fill="rgb(254,229,54)" rx="2" ry="2" />
+<text  x="433.97" y="495.5" >libcudart_static_901c335edfe..</text>
+</g>
+<g >
+<title>_dlerror_run (16,772,763 samples, 0.03%)</title><rect x="1189.6" y="565" width="0.4" height="15.0" fill="rgb(210,27,6)" rx="2" ry="2" />
+<text  x="1192.63" y="575.5" ></text>
+</g>
+<g >
+<title>call_init (8,894,656 samples, 0.01%)</title><rect x="40.2" y="197" width="0.1" height="15.0" fill="rgb(221,77,18)" rx="2" ry="2" />
+<text  x="43.16" y="207.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,021,674,230 samples, 1.69%)</title><rect x="52.2" y="389" width="20.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="55.17" y="399.5" ></text>
+</g>
+<g >
+<title>register_variable (6,018,021 samples, 0.01%)</title><rect x="40.4" y="389" width="0.1" height="15.0" fill="rgb(222,82,19)" rx="2" ry="2" />
+<text  x="43.42" y="399.5" ></text>
+</g>
+<g >
+<title>libcudart_static_e760a7280bc1af45ef561886abc194823c5edadb (11,071,151,169 samples, 18.36%)</title><rect x="431.0" y="469" width="216.6" height="15.0" fill="rgb(229,113,27)" rx="2" ry="2" />
+<text  x="433.97" y="479.5" >libcudart_static_e760a7280bc..</text>
+</g>
+<g >
+<title>cudaMemcpy (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="565" width="1.2" height="15.0" fill="rgb(246,192,46)" rx="2" ry="2" />
+<text  x="1191.27" y="575.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,497,813,722 samples, 2.48%)</title><rect x="10.7" y="549" width="29.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="13.73" y="559.5" >[u..</text>
+</g>
+<g >
+<title>__memmove_avx_unaligned_erms (1,111,548,474 samples, 1.84%)</title><rect x="929.9" y="453" width="21.8" height="15.0" fill="rgb(205,0,0)" rx="2" ry="2" />
+<text  x="932.90" y="463.5" >_..</text>
+</g>
+<g >
+<title>thrust::THRUST_200700_800_860_900_NS::detail::vector_base&lt;int, util::uninitialized_allocator&lt;int&gt; &gt;::append (143,011,325 samples, 0.24%)</title><rect x="376.7" y="453" width="2.8" height="15.0" fill="rgb(215,49,11)" rx="2" ry="2" />
+<text  x="379.67" y="463.5" ></text>
+</g>
+<g >
+<title>libcudart_static_901c335edfe2e89188fa6b8fe3e2a2194ad05bff (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="549" width="1.2" height="15.0" fill="rgb(254,229,54)" rx="2" ry="2" />
+<text  x="1191.27" y="559.5" ></text>
+</g>
+<g >
+<title>__sched_yield (5,819,133 samples, 0.01%)</title><rect x="40.2" y="69" width="0.1" height="15.0" fill="rgb(213,40,9)" rx="2" ry="2" />
+<text  x="43.16" y="79.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (227,788,639 samples, 0.38%)</title><rect x="700.0" y="373" width="4.5" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="703.03" y="383.5" ></text>
+</g>
+<g >
+<title>[unknown] (134,042,226 samples, 0.22%)</title><rect x="1057.4" y="245" width="2.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1060.38" y="255.5" ></text>
+</g>
+<g >
+<title>[unknown] (3,714,917,444 samples, 6.16%)</title><rect x="1114.3" y="421" width="72.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1117.34" y="431.5" >[unknown]</text>
+</g>
+<g >
+<title>uct_gdr_copy_md_open (12,627,747 samples, 0.02%)</title><rect x="40.6" y="325" width="0.3" height="15.0" fill="rgb(250,211,50)" rx="2" ry="2" />
+<text  x="43.65" y="335.5" ></text>
+</g>
+<g >
+<title>libcudart_static_f74e2f2bcf2cf49bd1a61332e1d15bd1e748f9cf (9,292,763 samples, 0.02%)</title><rect x="430.8" y="485" width="0.2" height="15.0" fill="rgb(252,220,52)" rx="2" ry="2" />
+<text  x="433.79" y="495.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,426,531,338 samples, 9.00%)</title><rect x="706.8" y="405" width="106.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="709.78" y="415.5" >[unknown]</text>
+</g>
+<g >
+<title>_Tuple_impl (1,537,117,096 samples, 2.55%)</title><rect x="813.0" y="485" width="30.1" height="15.0" fill="rgb(210,25,6)" rx="2" ry="2" />
+<text  x="816.01" y="495.5" >_T..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (966,560,900 samples, 1.60%)</title><rect x="650.7" y="357" width="18.9" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="653.73" y="367.5" ></text>
+</g>
+<g >
+<title>[unknown] (949,007,128 samples, 1.57%)</title><rect x="868.6" y="245" width="18.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="871.60" y="255.5" ></text>
+</g>
+<g >
+<title>__memmove_avx_unaligned_erms (1,073,402,977 samples, 1.78%)</title><rect x="908.9" y="421" width="21.0" height="15.0" fill="rgb(205,0,0)" rx="2" ry="2" />
+<text  x="911.90" y="431.5" ></text>
+</g>
+<g >
+<title>mca_base_component_var_register (6,018,021 samples, 0.01%)</title><rect x="40.4" y="421" width="0.1" height="15.0" fill="rgb(220,70,16)" rx="2" ry="2" />
+<text  x="43.42" y="431.5" ></text>
+</g>
+<g >
+<title>hwloc_look_x86 (13,443,688 samples, 0.02%)</title><rect x="41.0" y="389" width="0.3" height="15.0" fill="rgb(232,127,30)" rx="2" ry="2" />
+<text  x="44.01" y="399.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,535,331 samples, 0.05%)</title><rect x="647.6" y="357" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="650.60" y="367.5" ></text>
+</g>
+<g >
+<title>__GI_____strtoull_l_internal (6,224,017 samples, 0.01%)</title><rect x="40.9" y="261" width="0.1" height="15.0" fill="rgb(254,226,54)" rx="2" ry="2" />
+<text  x="43.89" y="271.5" ></text>
+</g>
+<g >
+<title>dlopen_doit (13,087,874 samples, 0.02%)</title><rect x="40.2" y="293" width="0.2" height="15.0" fill="rgb(211,31,7)" rx="2" ry="2" />
+<text  x="43.16" y="303.5" ></text>
+</g>
+<g >
+<title>[unknown] (2,956,850,643 samples, 4.90%)</title><rect x="1129.2" y="389" width="57.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1132.17" y="399.5" >[unkno..</text>
+</g>
+<g >
+<title>[unknown] (599,595,377 samples, 0.99%)</title><rect x="939.9" y="357" width="11.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="942.92" y="367.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (11,071,151,169 samples, 18.36%)</title><rect x="431.0" y="453" width="216.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.97" y="463.5" >[libcuda.so.570.148.08]</text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="229" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="239.5" ></text>
+</g>
+<g >
+<title>[[vdso]] (97,522,843 samples, 0.16%)</title><rect x="669.6" y="357" width="2.0" height="15.0" fill="rgb(218,60,14)" rx="2" ry="2" />
+<text  x="672.64" y="367.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (11,071,151,169 samples, 18.36%)</title><rect x="431.0" y="405" width="216.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.97" y="415.5" >[libcuda.so.570.148.08]</text>
+</g>
+<g >
+<title>_int_malloc (15,568,016 samples, 0.03%)</title><rect x="1187.9" y="453" width="0.3" height="15.0" fill="rgb(215,47,11)" rx="2" ry="2" />
+<text  x="1190.94" y="463.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,480,586,961 samples, 2.46%)</title><rect x="11.1" y="501" width="28.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="14.07" y="511.5" >[u..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="325" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.79" y="335.5" ></text>
+</g>
+<g >
+<title>call_init (10,254,317 samples, 0.02%)</title><rect x="1189.6" y="421" width="0.2" height="15.0" fill="rgb(221,77,18)" rx="2" ry="2" />
+<text  x="1192.63" y="431.5" ></text>
+</g>
+<g >
+<title>[unknown] (2,607,741,593 samples, 4.32%)</title><rect x="379.8" y="501" width="51.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="382.76" y="511.5" >[unkn..</text>
+</g>
+<g >
+<title>[unknown] (530,884,426 samples, 0.88%)</title><rect x="919.5" y="309" width="10.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="922.52" y="319.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,536,558 samples, 0.05%)</title><rect x="704.5" y="373" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="707.49" y="383.5" ></text>
+</g>
+<g >
+<title>[unknown] (576,183,778 samples, 0.96%)</title><rect x="918.6" y="341" width="11.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="921.63" y="351.5" ></text>
+</g>
+<g >
+<title>ucm_cuda_install_hooks (12,627,747 samples, 0.02%)</title><rect x="40.6" y="213" width="0.3" height="15.0" fill="rgb(212,32,7)" rx="2" ry="2" />
+<text  x="43.65" y="223.5" ></text>
+</g>
+<g >
+<title>[unknown] (40,305,221 samples, 0.07%)</title><rect x="950.9" y="245" width="0.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="953.86" y="255.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,819,133 samples, 0.01%)</title><rect x="40.2" y="53" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.16" y="63.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,652,532 samples, 0.11%)</title><rect x="640.2" y="309" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="643.18" y="319.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="101" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="111.5" ></text>
+</g>
+<g >
+<title>hash_fetch (15,568,016 samples, 0.03%)</title><rect x="1187.9" y="517" width="0.3" height="15.0" fill="rgb(214,44,10)" rx="2" ry="2" />
+<text  x="1190.94" y="527.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,160,526,564 samples, 1.92%)</title><rect x="648.8" y="389" width="22.8" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="651.84" y="399.5" >[..</text>
+</g>
+<g >
+<title>H5VL_reset_vol_wrapper (8,487,547 samples, 0.01%)</title><rect x="1060.0" y="421" width="0.2" height="15.0" fill="rgb(240,162,38)" rx="2" ry="2" />
+<text  x="1063.00" y="431.5" ></text>
+</g>
+<g >
+<title>[unknown] (3,900,886,847 samples, 6.47%)</title><rect x="983.7" y="357" width="76.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="986.67" y="367.5" >[unknown]</text>
+</g>
+<g >
+<title>ucp_fill_resources (18,375,093 samples, 0.03%)</title><rect x="40.5" y="389" width="0.4" height="15.0" fill="rgb(208,17,4)" rx="2" ry="2" />
+<text  x="43.53" y="399.5" ></text>
+</g>
+<g >
+<title>nvmlInitWithFlags (5,747,346 samples, 0.01%)</title><rect x="40.5" y="293" width="0.1" height="15.0" fill="rgb(232,128,30)" rx="2" ry="2" />
+<text  x="43.53" y="303.5" ></text>
+</g>
+<g >
+<title>[unknown] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="197" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="433.79" y="207.5" ></text>
+</g>
+<g >
+<title>__libc_start_call_main (58,618,655,675 samples, 97.20%)</title><rect x="40.0" y="565" width="1147.0" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="43.04" y="575.5" >__libc_start_call_main</text>
+</g>
+<g >
+<title>_dl_open (16,772,763 samples, 0.03%)</title><rect x="1189.6" y="501" width="0.4" height="15.0" fill="rgb(238,156,37)" rx="2" ry="2" />
+<text  x="1192.63" y="511.5" ></text>
+</g>
+<g >
+<title>[unknown] (876,691,811 samples, 1.45%)</title><rect x="891.7" y="389" width="17.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="894.75" y="399.5" ></text>
+</g>
+<g >
+<title>vector (6,483,188,738 samples, 10.75%)</title><rect x="1060.2" y="517" width="126.8" height="15.0" fill="rgb(206,6,1)" rx="2" ry="2" />
+<text  x="1063.17" y="527.5" >vector</text>
+</g>
+<g >
+<title>[unknown] (28,944,776 samples, 0.05%)</title><rect x="39.5" y="405" width="0.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="42.48" y="415.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (69,915,875 samples, 0.12%)</title><rect x="72.2" y="405" width="1.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="75.16" y="415.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,087,008,853 samples, 1.80%)</title><rect x="821.8" y="405" width="21.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="824.81" y="415.5" >[..</text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="69" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="79.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,416,719,129 samples, 2.35%)</title><rect x="859.5" y="357" width="27.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="862.45" y="367.5" >[..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (11,071,151,169 samples, 18.36%)</title><rect x="431.0" y="357" width="216.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.97" y="367.5" >[libcuda.so.570.148.08]</text>
+</g>
+<g >
+<title>[unknown] (1,503,154,482 samples, 2.49%)</title><rect x="10.6" y="565" width="29.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="13.63" y="575.5" >[u..</text>
+</g>
+<g >
+<title>[unknown] (770,335,525 samples, 1.28%)</title><rect x="57.1" y="357" width="15.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="60.09" y="367.5" ></text>
+</g>
+<g >
+<title>[libnvidia-ml.so.570.148.08] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="277" width="0.1" height="15.0" fill="rgb(229,110,26)" rx="2" ry="2" />
+<text  x="43.53" y="287.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (143,011,325 samples, 0.24%)</title><rect x="376.7" y="341" width="2.8" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="379.67" y="351.5" ></text>
+</g>
+<g >
+<title>libcudart_static_5382377d5c772c9d197c0cda9fd9742ee6ad893c (9,292,763 samples, 0.02%)</title><rect x="430.8" y="469" width="0.2" height="15.0" fill="rgb(243,174,41)" rx="2" ry="2" />
+<text  x="433.79" y="479.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,835,072 samples, 0.02%)</title><rect x="379.5" y="389" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="382.47" y="399.5" ></text>
+</g>
+<g >
+<title>[unknown] (689,506,094 samples, 1.14%)</title><rect x="938.2" y="421" width="13.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="941.16" y="431.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (11,071,151,169 samples, 18.36%)</title><rect x="431.0" y="373" width="216.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.97" y="383.5" >[libcuda.so.570.148.08]</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="373" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.79" y="383.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (195,257,217 samples, 0.32%)</title><rect x="700.7" y="357" width="3.8" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="703.67" y="367.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (10,254,317 samples, 0.02%)</title><rect x="1189.6" y="389" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1192.63" y="399.5" ></text>
+</g>
+<g >
+<title>[unknown] (374,808,487 samples, 0.62%)</title><rect x="901.6" y="245" width="7.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="904.57" y="255.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,578,514,194 samples, 2.62%)</title><rect x="41.3" y="517" width="30.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="44.28" y="527.5" >[u..</text>
+</g>
+<g >
+<title>[unknown] (8,757,785 samples, 0.01%)</title><rect x="842.9" y="229" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="845.91" y="239.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,390,616,753 samples, 2.31%)</title><rect x="672.8" y="341" width="27.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="675.82" y="351.5" >[..</text>
+</g>
+<g >
+<title>dlopen_open (13,087,874 samples, 0.02%)</title><rect x="40.2" y="389" width="0.2" height="15.0" fill="rgb(249,202,48)" rx="2" ry="2" />
+<text  x="43.16" y="399.5" ></text>
+</g>
+<g >
+<title>[unknown] (467,303,469 samples, 0.77%)</title><rect x="421.6" y="405" width="9.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="424.64" y="415.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (69,915,875 samples, 0.12%)</title><rect x="72.2" y="389" width="1.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="75.16" y="399.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="357" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.79" y="367.5" ></text>
+</g>
+<g >
+<title>dohash (15,568,016 samples, 0.03%)</title><rect x="1187.9" y="501" width="0.3" height="15.0" fill="rgb(237,148,35)" rx="2" ry="2" />
+<text  x="1190.94" y="511.5" ></text>
+</g>
+<g >
+<title>ucm_bistro_patch (5,819,133 samples, 0.01%)</title><rect x="40.2" y="101" width="0.1" height="15.0" fill="rgb(218,63,15)" rx="2" ry="2" />
+<text  x="43.16" y="111.5" ></text>
+</g>
+<g >
+<title>[unknown] (2,620,320,580 samples, 4.35%)</title><rect x="1135.8" y="357" width="51.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1138.75" y="367.5" >[unkn..</text>
+</g>
+<g >
+<title>vector (1,073,402,977 samples, 1.78%)</title><rect x="908.9" y="453" width="21.0" height="15.0" fill="rgb(206,6,1)" rx="2" ry="2" />
+<text  x="911.90" y="463.5" ></text>
+</g>
+<g >
+<title>[unknown] (199,841,961 samples, 0.33%)</title><rect x="641.8" y="293" width="3.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="644.78" y="303.5" ></text>
+</g>
+<g >
+<title>ucs_rcache_t_init (12,627,747 samples, 0.02%)</title><rect x="40.6" y="277" width="0.3" height="15.0" fill="rgb(252,216,51)" rx="2" ry="2" />
+<text  x="43.65" y="287.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (143,011,325 samples, 0.24%)</title><rect x="376.7" y="389" width="2.8" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="379.67" y="399.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,497,813,722 samples, 2.48%)</title><rect x="10.7" y="533" width="29.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="13.73" y="543.5" >[u..</text>
+</g>
+<g >
+<title>MPI_Comm_size@plt (5,970,071 samples, 0.01%)</title><rect x="40.0" y="533" width="0.2" height="15.0" fill="rgb(246,191,45)" rx="2" ry="2" />
+<text  x="43.04" y="543.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="197" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="207.5" ></text>
+</g>
+<g >
+<title>[unknown] (658,807,094 samples, 1.09%)</title><rect x="938.8" y="389" width="12.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="941.76" y="399.5" ></text>
+</g>
+<g >
+<title>[unknown] (199,841,961 samples, 0.33%)</title><rect x="641.8" y="277" width="3.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="644.78" y="287.5" ></text>
+</g>
+<g >
+<title>dl_open_worker_begin (6,518,446 samples, 0.01%)</title><rect x="1189.8" y="437" width="0.2" height="15.0" fill="rgb(233,129,31)" rx="2" ry="2" />
+<text  x="1192.83" y="447.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (227,788,639 samples, 0.38%)</title><rect x="700.0" y="405" width="4.5" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="703.03" y="415.5" ></text>
+</g>
+<g >
+<title>[unknown] (428,739,461 samples, 0.71%)</title><rect x="834.7" y="261" width="8.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="837.70" y="271.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="469" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="479.5" ></text>
+</g>
+<g >
+<title>_dl_catch_exception (13,087,874 samples, 0.02%)</title><rect x="40.2" y="229" width="0.2" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="43.16" y="239.5" ></text>
+</g>
+<g >
+<title>[unknown] (631,095,180 samples, 1.05%)</title><rect x="896.6" y="341" width="12.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="899.55" y="351.5" ></text>
+</g>
+<g >
+<title>mca_base_var_register (6,018,021 samples, 0.01%)</title><rect x="40.4" y="405" width="0.1" height="15.0" fill="rgb(208,14,3)" rx="2" ry="2" />
+<text  x="43.42" y="415.5" ></text>
+</g>
+<g >
+<title>libcudart_static_ad9262876fc0252a7a95dbc876859d40746b0b56 (69,915,875 samples, 0.12%)</title><rect x="72.2" y="469" width="1.3" height="15.0" fill="rgb(213,40,9)" rx="2" ry="2" />
+<text  x="75.16" y="479.5" ></text>
+</g>
+<g >
+<title>[libnvidia-ml.so.570.148.08] (6,224,017 samples, 0.01%)</title><rect x="40.9" y="341" width="0.1" height="15.0" fill="rgb(229,110,26)" rx="2" ry="2" />
+<text  x="43.89" y="351.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (10,254,317 samples, 0.02%)</title><rect x="1189.6" y="373" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1192.63" y="383.5" ></text>
+</g>
+<g >
+<title>uct_cuda_ipc_md_check_fabric_info (5,747,346 samples, 0.01%)</title><rect x="40.5" y="309" width="0.1" height="15.0" fill="rgb(245,184,44)" rx="2" ry="2" />
+<text  x="43.53" y="319.5" ></text>
+</g>
+<g >
+<title>[unknown] (4,166,059,809 samples, 6.91%)</title><rect x="731.4" y="325" width="81.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="734.44" y="335.5" >[unknown]</text>
+</g>
+<g >
+<title>append (14,835,072 samples, 0.02%)</title><rect x="379.5" y="469" width="0.3" height="15.0" fill="rgb(230,119,28)" rx="2" ry="2" />
+<text  x="382.47" y="479.5" ></text>
+</g>
+<g >
+<title>[unknown] (491,085,102 samples, 0.81%)</title><rect x="899.3" y="309" width="9.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="902.29" y="319.5" ></text>
+</g>
+<g >
+<title>_dl_lookup_symbol_x (6,518,446 samples, 0.01%)</title><rect x="1189.8" y="405" width="0.2" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="1192.83" y="415.5" ></text>
+</g>
+<g >
+<title>dlopen@GLIBC_2.2.5 (16,772,763 samples, 0.03%)</title><rect x="1189.6" y="581" width="0.4" height="15.0" fill="rgb(226,97,23)" rx="2" ry="2" />
+<text  x="1192.63" y="591.5" ></text>
+</g>
+<g >
+<title>std::_Tuple_impl&lt;3ul, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt; &gt;::_Tuple_impl&lt;std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, void&gt; (1,110,401,916 samples, 1.84%)</title><rect x="887.2" y="421" width="21.7" height="15.0" fill="rgb(239,160,38)" rx="2" ry="2" />
+<text  x="890.17" y="431.5" >s..</text>
+</g>
+<g >
+<title>_dl_init (10,254,317 samples, 0.02%)</title><rect x="1189.6" y="437" width="0.2" height="15.0" fill="rgb(225,96,23)" rx="2" ry="2" />
+<text  x="1192.63" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,025,043,332 samples, 1.70%)</title><rect x="823.0" y="373" width="20.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="826.03" y="383.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="341" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="351.5" ></text>
+</g>
+<g >
+<title>[unknown] (17,046,115 samples, 0.03%)</title><rect x="886.8" y="165" width="0.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="889.84" y="175.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,431,404,348 samples, 2.37%)</title><rect x="402.8" y="469" width="28.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="405.78" y="479.5" >[..</text>
+</g>
+<g >
+<title>clone3 (19,256,704 samples, 0.03%)</title><rect x="1187.9" y="597" width="0.4" height="15.0" fill="rgb(216,54,12)" rx="2" ry="2" />
+<text  x="1190.89" y="607.5" ></text>
+</g>
+<g >
+<title>mca_base_framework_register (19,105,895 samples, 0.03%)</title><rect x="40.2" y="485" width="0.3" height="15.0" fill="rgb(241,168,40)" rx="2" ry="2" />
+<text  x="43.16" y="495.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (143,011,325 samples, 0.24%)</title><rect x="376.7" y="357" width="2.8" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="379.67" y="367.5" ></text>
+</g>
+<g >
+<title>[unknown] (3,882,149,436 samples, 6.44%)</title><rect x="1111.1" y="453" width="75.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1114.06" y="463.5" >[unknown]</text>
+</g>
+<g >
+<title>transform_if (1,455,546,704 samples, 2.41%)</title><rect x="671.6" y="469" width="28.4" height="15.0" fill="rgb(230,116,27)" rx="2" ry="2" />
+<text  x="674.55" y="479.5" >tr..</text>
+</g>
+<g >
+<title>[unknown] (3,814,310,161 samples, 6.32%)</title><rect x="1112.4" y="437" width="74.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1115.39" y="447.5" >[unknown]</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,252,564 samples, 0.02%)</title><rect x="376.7" y="309" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="379.67" y="319.5" ></text>
+</g>
+<g >
+<title>var_get_env (6,018,021 samples, 0.01%)</title><rect x="40.4" y="341" width="0.1" height="15.0" fill="rgb(218,61,14)" rx="2" ry="2" />
+<text  x="43.42" y="351.5" ></text>
+</g>
+<g >
+<title>DeviceVector (157,846,397 samples, 0.26%)</title><rect x="376.7" y="501" width="3.1" height="15.0" fill="rgb(238,156,37)" rx="2" ry="2" />
+<text  x="379.67" y="511.5" ></text>
+</g>
+<g >
+<title>orte_ess_base_proc_binding (13,443,688 samples, 0.02%)</title><rect x="41.0" y="469" width="0.3" height="15.0" fill="rgb(221,76,18)" rx="2" ry="2" />
+<text  x="44.01" y="479.5" ></text>
+</g>
+<g >
+<title>[unknown] (574,678,380 samples, 0.95%)</title><rect x="940.4" y="341" width="11.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="943.41" y="351.5" ></text>
+</g>
+<g >
+<title>dlopen@GLIBC_2.2.5 (13,087,874 samples, 0.02%)</title><rect x="40.2" y="357" width="0.2" height="15.0" fill="rgb(226,97,23)" rx="2" ry="2" />
+<text  x="43.16" y="367.5" ></text>
+</g>
+<g >
+<title>[unknown] (463,394,056 samples, 0.77%)</title><rect x="942.6" y="309" width="9.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="945.59" y="319.5" ></text>
+</g>
+<g >
+<title>mca_pml_base_open (18,375,093 samples, 0.03%)</title><rect x="40.5" y="485" width="0.4" height="15.0" fill="rgb(218,61,14)" rx="2" ry="2" />
+<text  x="43.53" y="495.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,835,072 samples, 0.02%)</title><rect x="379.5" y="293" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="382.47" y="303.5" ></text>
+</g>
+<g >
+<title>_dlerror_run (13,087,874 samples, 0.02%)</title><rect x="40.2" y="341" width="0.2" height="15.0" fill="rgb(210,27,6)" rx="2" ry="2" />
+<text  x="43.16" y="351.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="309" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.79" y="319.5" ></text>
+</g>
+<g >
+<title>orte_init (13,443,688 samples, 0.02%)</title><rect x="41.0" y="501" width="0.3" height="15.0" fill="rgb(228,106,25)" rx="2" ry="2" />
+<text  x="44.01" y="511.5" ></text>
+</g>
+<g >
+<title>[unknown] (609,583,563 samples, 1.01%)</title><rect x="918.0" y="357" width="11.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="920.98" y="367.5" ></text>
+</g>
+<g >
+<title>uct_md_open (18,375,093 samples, 0.03%)</title><rect x="40.5" y="341" width="0.4" height="15.0" fill="rgb(237,150,36)" rx="2" ry="2" />
+<text  x="43.53" y="351.5" ></text>
+</g>
+<g >
+<title>libcudart_static_141dba5462e92d2cffd1abc474df476c510a3a8c (1,455,546,704 samples, 2.41%)</title><rect x="671.6" y="421" width="28.4" height="15.0" fill="rgb(216,52,12)" rx="2" ry="2" />
+<text  x="674.55" y="431.5" >li..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (143,011,325 samples, 0.24%)</title><rect x="376.7" y="373" width="2.8" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="379.67" y="383.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="437" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.79" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (285,272,789 samples, 0.47%)</title><rect x="903.3" y="213" width="5.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="906.32" y="223.5" ></text>
+</g>
+<g >
+<title>libcudart_static_bf75d3fb4d1836f42a3c2a8a3f9a215f76cf2991 (69,915,875 samples, 0.12%)</title><rect x="72.2" y="501" width="1.3" height="15.0" fill="rgb(237,151,36)" rx="2" ry="2" />
+<text  x="75.16" y="511.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,281,973,832 samples, 2.13%)</title><rect x="47.1" y="437" width="25.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="50.08" y="447.5" >[..</text>
+</g>
+<g >
+<title>look_procs (13,443,688 samples, 0.02%)</title><rect x="41.0" y="373" width="0.3" height="15.0" fill="rgb(217,57,13)" rx="2" ry="2" />
+<text  x="44.01" y="383.5" ></text>
+</g>
+<g >
+<title>ucs_rcache_create (12,627,747 samples, 0.02%)</title><rect x="40.6" y="293" width="0.3" height="15.0" fill="rgb(224,90,21)" rx="2" ry="2" />
+<text  x="43.65" y="303.5" ></text>
+</g>
+<g >
+<title>__memmove_avx_unaligned_erms (2,253,239,539 samples, 3.74%)</title><rect x="843.1" y="389" width="44.1" height="15.0" fill="rgb(205,0,0)" rx="2" ry="2" />
+<text  x="846.08" y="399.5" >__me..</text>
+</g>
+<g >
+<title>read_raw (8,487,547 samples, 0.01%)</title><rect x="1060.0" y="485" width="0.2" height="15.0" fill="rgb(206,7,1)" rx="2" ry="2" />
+<text  x="1063.00" y="495.5" ></text>
+</g>
+<g >
+<title>var_set_from_env (6,018,021 samples, 0.01%)</title><rect x="40.4" y="357" width="0.1" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="43.42" y="367.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,460,696,194 samples, 2.42%)</title><rect x="43.6" y="453" width="28.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="46.58" y="463.5" >[u..</text>
+</g>
+<g >
+<title>processGpuVecGather (1,455,546,704 samples, 2.41%)</title><rect x="671.6" y="453" width="28.4" height="15.0" fill="rgb(228,105,25)" rx="2" ry="2" />
+<text  x="674.55" y="463.5" >pr..</text>
+</g>
+<g >
+<title>[unknown] (1,305,489,155 samples, 2.16%)</title><rect x="14.5" y="469" width="25.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="17.50" y="479.5" >[..</text>
+</g>
+<g >
+<title>runner (6,483,188,738 samples, 10.75%)</title><rect x="1060.2" y="501" width="126.8" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="1063.17" y="511.5" >runner</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="421" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="431.5" ></text>
+</g>
+<g >
+<title>[unknown] (12,627,747 samples, 0.02%)</title><rect x="40.6" y="149" width="0.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.65" y="159.5" ></text>
+</g>
+<g >
+<title>[unknown] (10,541,707 samples, 0.02%)</title><rect x="377.0" y="261" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="379.95" y="271.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (11,071,151,169 samples, 18.36%)</title><rect x="431.0" y="389" width="216.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.97" y="399.5" >[libcuda.so.570.148.08]</text>
+</g>
+<g >
+<title>_dl_catch_exception (13,087,874 samples, 0.02%)</title><rect x="40.2" y="261" width="0.2" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="43.16" y="271.5" ></text>
+</g>
+<g >
+<title>[unknown] (209,746,703 samples, 0.35%)</title><rect x="808.9" y="277" width="4.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="811.85" y="287.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (227,788,639 samples, 0.38%)</title><rect x="700.0" y="389" width="4.5" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="703.03" y="399.5" ></text>
+</g>
+<g >
+<title>mca_pml_ucx_open (18,375,093 samples, 0.03%)</title><rect x="40.5" y="437" width="0.4" height="15.0" fill="rgb(252,219,52)" rx="2" ry="2" />
+<text  x="43.53" y="447.5" ></text>
+</g>
+<g >
+<title>mca_base_framework_register (19,105,895 samples, 0.03%)</title><rect x="40.2" y="469" width="0.3" height="15.0" fill="rgb(241,168,40)" rx="2" ry="2" />
+<text  x="43.16" y="479.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="453" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="463.5" ></text>
+</g>
+<g >
+<title>[unknown] (3,473,682,878 samples, 5.76%)</title><rect x="745.0" y="293" width="68.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="747.99" y="303.5" >[unknown]</text>
+</g>
+<g >
+<title>vector (1,537,117,096 samples, 2.55%)</title><rect x="813.0" y="469" width="30.1" height="15.0" fill="rgb(206,6,1)" rx="2" ry="2" />
+<text  x="816.01" y="479.5" >ve..</text>
+</g>
+<g >
+<title>processGpuVecGather (2,940,119,524 samples, 4.88%)</title><rect x="647.6" y="501" width="57.5" height="15.0" fill="rgb(228,105,25)" rx="2" ry="2" />
+<text  x="650.60" y="511.5" >proces..</text>
+</g>
+<g >
+<title>[unknown] (5,526,360,193 samples, 9.16%)</title><rect x="951.9" y="437" width="108.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="954.87" y="447.5" >[unknown]</text>
+</g>
+<g >
+<title>HighFive::details::inspector&lt;std::vector&lt;float, std::allocator&lt;float&gt; &gt; &gt;::prepare (5,537,441,571 samples, 9.18%)</title><rect x="951.7" y="469" width="108.3" height="15.0" fill="rgb(237,147,35)" rx="2" ry="2" />
+<text  x="954.65" y="479.5" >HighFive::det..</text>
+</g>
+<g >
+<title>__memmove_avx_unaligned_erms (1,537,117,096 samples, 2.55%)</title><rect x="813.0" y="437" width="30.1" height="15.0" fill="rgb(205,0,0)" rx="2" ry="2" />
+<text  x="816.01" y="447.5" >__..</text>
+</g>
+<g >
+<title>pthread_rwlock_unlock@@GLIBC_2.34 (9,292,763 samples, 0.02%)</title><rect x="430.8" y="277" width="0.2" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="433.79" y="287.5" ></text>
+</g>
+<g >
+<title>[unknown] (523,690,082 samples, 0.87%)</title><rect x="832.8" y="293" width="10.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="835.84" y="303.5" ></text>
+</g>
+<g >
+<title>[unknown] (3,056,279,125 samples, 5.07%)</title><rect x="1000.2" y="309" width="59.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1003.20" y="319.5" >[unkno..</text>
+</g>
+<g >
+<title>__sched_yield (12,627,747 samples, 0.02%)</title><rect x="40.6" y="165" width="0.3" height="15.0" fill="rgb(213,40,9)" rx="2" ry="2" />
+<text  x="43.65" y="175.5" ></text>
+</g>
+<g >
+<title>[unknown] (448,486,715 samples, 0.74%)</title><rect x="834.3" y="277" width="8.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="837.31" y="287.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,500,723,618 samples, 9.12%)</title><rect x="705.3" y="469" width="107.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="708.32" y="479.5" >[unknown]</text>
+</g>
+<g >
+<title>[unknown] (3,656,986,165 samples, 6.06%)</title><rect x="988.4" y="341" width="71.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="991.45" y="351.5" >[unknown]</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (227,788,639 samples, 0.38%)</title><rect x="700.0" y="421" width="4.5" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="703.03" y="431.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="517" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="527.5" ></text>
+</g>
+<g >
+<title>vector (2,253,239,539 samples, 3.74%)</title><rect x="843.1" y="421" width="44.1" height="15.0" fill="rgb(206,6,1)" rx="2" ry="2" />
+<text  x="846.08" y="431.5" >vector</text>
+</g>
+<g >
+<title>[unknown] (144,397,181 samples, 0.24%)</title><rect x="642.9" y="261" width="2.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="645.87" y="271.5" ></text>
+</g>
+<g >
+<title>[libnvidia-ml.so.570.148.08] (6,224,017 samples, 0.01%)</title><rect x="40.9" y="309" width="0.1" height="15.0" fill="rgb(229,110,26)" rx="2" ry="2" />
+<text  x="43.89" y="319.5" ></text>
+</g>
+<g >
+<title>[unknown] (663,015,066 samples, 1.10%)</title><rect x="59.2" y="341" width="13.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="62.19" y="351.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,272,268,372 samples, 2.11%)</title><rect x="862.3" y="309" width="24.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="865.28" y="319.5" >[..</text>
+</g>
+<g >
+<title>nvmlInitWithFlags (6,224,017 samples, 0.01%)</title><rect x="40.9" y="357" width="0.1" height="15.0" fill="rgb(232,128,30)" rx="2" ry="2" />
+<text  x="43.89" y="367.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,371,460,166 samples, 2.27%)</title><rect x="860.3" y="341" width="26.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="863.34" y="351.5" >[..</text>
+</g>
+<g >
+<title>__memset_avx2_unaligned_erms (5,747,346 samples, 0.01%)</title><rect x="40.5" y="261" width="0.1" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="43.53" y="271.5" ></text>
+</g>
+<g >
+<title>[unknown] (8,545,229 samples, 0.01%)</title><rect x="72.0" y="309" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="75.00" y="319.5" ></text>
+</g>
+<g >
+<title>__vsnprintf_internal (12,184,842 samples, 0.02%)</title><rect x="41.0" y="309" width="0.3" height="15.0" fill="rgb(237,150,35)" rx="2" ry="2" />
+<text  x="44.04" y="319.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="325" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="335.5" ></text>
+</g>
+<g >
+<title>uct_cuda_ipc_iface_query (6,224,017 samples, 0.01%)</title><rect x="40.9" y="405" width="0.1" height="15.0" fill="rgb(242,173,41)" rx="2" ry="2" />
+<text  x="43.89" y="415.5" ></text>
+</g>
+<g >
+<title>runnerGpu (37,792,278,984 samples, 62.67%)</title><rect x="73.5" y="517" width="739.5" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="76.53" y="527.5" >runnerGpu</text>
+</g>
+<g >
+<title>__vfscanf_internal (10,254,317 samples, 0.02%)</title><rect x="1189.6" y="325" width="0.2" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="1192.63" y="335.5" ></text>
+</g>
+<g >
+<title>std::_Tuple_impl&lt;3ul, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt; &gt;::_Tuple_impl&lt;std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, void&gt; (3,363,641,455 samples, 5.58%)</title><rect x="843.1" y="453" width="65.8" height="15.0" fill="rgb(239,160,38)" rx="2" ry="2" />
+<text  x="846.08" y="463.5" >std::_T..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (971,076,056 samples, 1.61%)</title><rect x="677.9" y="293" width="19.0" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="680.86" y="303.5" ></text>
+</g>
+<g >
+<title>mca_base_framework_components_open (18,375,093 samples, 0.03%)</title><rect x="40.5" y="469" width="0.4" height="15.0" fill="rgb(220,73,17)" rx="2" ry="2" />
+<text  x="43.53" y="479.5" ></text>
+</g>
+<g >
+<title>_dl_open (13,087,874 samples, 0.02%)</title><rect x="40.2" y="277" width="0.2" height="15.0" fill="rgb(238,156,37)" rx="2" ry="2" />
+<text  x="43.16" y="287.5" ></text>
+</g>
+<g >
+<title>H5VL_dataset_read (8,487,547 samples, 0.01%)</title><rect x="1060.0" y="437" width="0.2" height="15.0" fill="rgb(227,103,24)" rx="2" ry="2" />
+<text  x="1063.00" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (103,544,210 samples, 0.17%)</title><rect x="643.7" y="229" width="2.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="646.67" y="239.5" ></text>
+</g>
+<g >
+<title>[unknown] (962,120,690 samples, 1.60%)</title><rect x="932.8" y="437" width="18.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="935.83" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (339,820,451 samples, 0.56%)</title><rect x="923.3" y="245" width="6.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="926.25" y="255.5" ></text>
+</g>
+<g >
+<title>thrust::THRUST_200700_800_860_900_NS::detail::vector_base&lt;unsigned int, util::uninitialized_allocator&lt;unsigned int&gt; &gt;::append (14,835,072 samples, 0.02%)</title><rect x="379.5" y="453" width="0.3" height="15.0" fill="rgb(228,107,25)" rx="2" ry="2" />
+<text  x="382.47" y="463.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,455,546,704 samples, 2.41%)</title><rect x="671.6" y="357" width="28.4" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="674.55" y="367.5" >[l..</text>
+</g>
+<g >
+<title>[unknown] (1,894,443,112 samples, 3.14%)</title><rect x="1150.0" y="309" width="37.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1152.96" y="319.5" >[un..</text>
+</g>
+<g >
+<title>[[vdso]] (129,722,022 samples, 0.22%)</title><rect x="696.9" y="309" width="2.5" height="15.0" fill="rgb(218,60,14)" rx="2" ry="2" />
+<text  x="699.86" y="319.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="181" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="191.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (69,915,875 samples, 0.12%)</title><rect x="72.2" y="357" width="1.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="75.16" y="367.5" ></text>
+</g>
+<g >
+<title>ucs_init_ucm_opts (5,819,133 samples, 0.01%)</title><rect x="40.2" y="165" width="0.1" height="15.0" fill="rgb(235,140,33)" rx="2" ry="2" />
+<text  x="43.16" y="175.5" ></text>
+</g>
+<g >
+<title>[unknown] (2,370,546,730 samples, 3.93%)</title><rect x="1140.6" y="341" width="46.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1143.64" y="351.5" >[unk..</text>
+</g>
+<g >
+<title>__memset_avx2_unaligned_erms (5,537,441,571 samples, 9.18%)</title><rect x="951.7" y="453" width="108.3" height="15.0" fill="rgb(223,84,20)" rx="2" ry="2" />
+<text  x="954.65" y="463.5" >__memset_avx2..</text>
+</g>
+<g >
+<title>std::_Tuple_impl&lt;4ul, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt; &gt;::_Tuple_impl&lt;std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, void&gt; (2,253,239,539 samples, 3.74%)</title><rect x="843.1" y="405" width="44.1" height="15.0" fill="rgb(237,147,35)" rx="2" ry="2" />
+<text  x="846.08" y="415.5" >std:..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,536,558 samples, 0.05%)</title><rect x="704.5" y="421" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="707.49" y="431.5" ></text>
+</g>
+<g >
+<title>[unknown] (644,316,967 samples, 1.07%)</title><rect x="917.3" y="389" width="12.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="920.30" y="399.5" ></text>
+</g>
+<g >
+<title>void HighFive::SliceTraits&lt;HighFive::DataSet&gt;::read&lt;std::vector&lt;float, std::allocator&lt;float&gt; &gt; &gt; (5,545,929,118 samples, 9.20%)</title><rect x="951.7" y="501" width="108.5" height="15.0" fill="rgb(235,142,34)" rx="2" ry="2" />
+<text  x="954.65" y="511.5" >void HighFive..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (69,915,875 samples, 0.12%)</title><rect x="72.2" y="437" width="1.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="75.16" y="447.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,835,072 samples, 0.02%)</title><rect x="379.5" y="277" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="382.47" y="287.5" ></text>
+</g>
+<g >
+<title>_dl_lookup_symbol_x (43,034,361 samples, 0.07%)</title><rect x="1187.0" y="501" width="0.9" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="1190.05" y="511.5" ></text>
+</g>
+<g >
+<title>[libnvidia-ml.so.570.148.08] (6,224,017 samples, 0.01%)</title><rect x="40.9" y="325" width="0.1" height="15.0" fill="rgb(229,110,26)" rx="2" ry="2" />
+<text  x="43.89" y="335.5" ></text>
+</g>
+<g >
+<title>dl_main (43,034,361 samples, 0.07%)</title><rect x="1187.0" y="533" width="0.9" height="15.0" fill="rgb(236,145,34)" rx="2" ry="2" />
+<text  x="1190.05" y="543.5" ></text>
+</g>
+<g >
+<title>hwloc_x86_add_cpuinfos (12,184,842 samples, 0.02%)</title><rect x="41.0" y="341" width="0.3" height="15.0" fill="rgb(246,192,45)" rx="2" ry="2" />
+<text  x="44.04" y="351.5" ></text>
+</g>
+<g >
+<title>[[vdso]] (118,217,054 samples, 0.20%)</title><rect x="377.2" y="309" width="2.3" height="15.0" fill="rgb(218,60,14)" rx="2" ry="2" />
+<text  x="380.16" y="319.5" ></text>
+</g>
+<g >
+<title>libcudart_static_141dba5462e92d2cffd1abc474df476c510a3a8c (32,536,558 samples, 0.05%)</title><rect x="704.5" y="437" width="0.6" height="15.0" fill="rgb(216,52,12)" rx="2" ry="2" />
+<text  x="707.49" y="447.5" ></text>
+</g>
+<g >
+<title>ucm_bistro_apply_patch_atomic (12,627,747 samples, 0.02%)</title><rect x="40.6" y="181" width="0.3" height="15.0" fill="rgb(223,85,20)" rx="2" ry="2" />
+<text  x="43.65" y="191.5" ></text>
+</g>
+<g >
+<title>dl_open_worker (13,087,874 samples, 0.02%)</title><rect x="40.2" y="245" width="0.2" height="15.0" fill="rgb(236,145,34)" rx="2" ry="2" />
+<text  x="43.16" y="255.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,225,576,353 samples, 8.67%)</title><rect x="710.7" y="373" width="102.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="713.71" y="383.5" >[unknown]</text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="133" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="143.5" ></text>
+</g>
+<g >
+<title>cudaSetDevice (69,915,875 samples, 0.12%)</title><rect x="72.2" y="533" width="1.3" height="15.0" fill="rgb(233,130,31)" rx="2" ry="2" />
+<text  x="75.16" y="543.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,536,558 samples, 0.05%)</title><rect x="704.5" y="341" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="707.49" y="351.5" ></text>
+</g>
+<g >
+<title>void HighFive::SliceTraits&lt;HighFive::DataSet&gt;::read_raw&lt;float&gt; (8,487,547 samples, 0.01%)</title><rect x="1060.0" y="469" width="0.2" height="15.0" fill="rgb(210,26,6)" rx="2" ry="2" />
+<text  x="1063.00" y="479.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="117" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="127.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,589,813 samples, 0.11%)</title><rect x="72.3" y="293" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="75.25" y="303.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,002,494,146 samples, 1.66%)</title><rect x="677.2" y="309" width="19.7" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="680.24" y="319.5" ></text>
+</g>
+<g >
+<title>malloc (15,568,016 samples, 0.03%)</title><rect x="1187.9" y="469" width="0.3" height="15.0" fill="rgb(230,119,28)" rx="2" ry="2" />
+<text  x="1190.94" y="479.5" ></text>
+</g>
+<g >
+<title>append (32,535,331 samples, 0.05%)</title><rect x="647.6" y="485" width="0.6" height="15.0" fill="rgb(230,119,28)" rx="2" ry="2" />
+<text  x="650.60" y="495.5" ></text>
+</g>
+<g >
+<title>[unknown] (741,330,960 samples, 1.23%)</title><rect x="828.6" y="325" width="14.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="831.58" y="335.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (195,257,217 samples, 0.32%)</title><rect x="700.7" y="309" width="3.8" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="703.67" y="319.5" ></text>
+</g>
+<g >
+<title>[unknown] (804,745,140 samples, 1.33%)</title><rect x="871.4" y="213" width="15.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="874.43" y="223.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (195,257,217 samples, 0.32%)</title><rect x="700.7" y="325" width="3.8" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="703.67" y="335.5" ></text>
+</g>
+<g >
+<title>ucm_library_init (5,819,133 samples, 0.01%)</title><rect x="40.2" y="149" width="0.1" height="15.0" fill="rgb(230,115,27)" rx="2" ry="2" />
+<text  x="43.16" y="159.5" ></text>
+</g>
+<g >
+<title>opal_hwloc201_hwloc_topology_load (13,443,688 samples, 0.02%)</title><rect x="41.0" y="437" width="0.3" height="15.0" fill="rgb(248,201,48)" rx="2" ry="2" />
+<text  x="44.01" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="85" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="95.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,075,920,160 samples, 1.78%)</title><rect x="822.0" y="389" width="21.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="825.03" y="399.5" ></text>
+</g>
+<g >
+<title>libcudart_static_19d132c815f85334ee1756d16281ce95ea02e148 (69,915,875 samples, 0.12%)</title><rect x="72.2" y="485" width="1.3" height="15.0" fill="rgb(207,12,3)" rx="2" ry="2" />
+<text  x="75.16" y="495.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,455,546,704 samples, 2.41%)</title><rect x="671.6" y="405" width="28.4" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="674.55" y="415.5" >[l..</text>
+</g>
+<g >
+<title>[unknown] (286,911,391 samples, 0.48%)</title><rect x="946.0" y="261" width="5.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="949.04" y="271.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,897,603 samples, 0.01%)</title><rect x="39.9" y="389" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="42.93" y="399.5" ></text>
+</g>
+<g >
+<title>cstone::DeviceVector&lt;int&gt;::DeviceVector (143,011,325 samples, 0.24%)</title><rect x="376.7" y="485" width="2.8" height="15.0" fill="rgb(227,103,24)" rx="2" ry="2" />
+<text  x="379.67" y="495.5" ></text>
+</g>
+<g >
+<title>ucm_bistro_apply_patch_atomic (5,819,133 samples, 0.01%)</title><rect x="40.2" y="85" width="0.1" height="15.0" fill="rgb(223,85,20)" rx="2" ry="2" />
+<text  x="43.16" y="95.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="485" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="495.5" ></text>
+</g>
+<g >
+<title>_dl_catch_exception (16,772,763 samples, 0.03%)</title><rect x="1189.6" y="453" width="0.4" height="15.0" fill="rgb(253,223,53)" rx="2" ry="2" />
+<text  x="1192.63" y="463.5" ></text>
+</g>
+<g >
+<title>dlopen_doit (16,772,763 samples, 0.03%)</title><rect x="1189.6" y="517" width="0.4" height="15.0" fill="rgb(211,31,7)" rx="2" ry="2" />
+<text  x="1192.63" y="527.5" ></text>
+</g>
+<g >
+<title>libcudart_static_141dba5462e92d2cffd1abc474df476c510a3a8c (227,788,639 samples, 0.38%)</title><rect x="700.0" y="453" width="4.5" height="15.0" fill="rgb(216,52,12)" rx="2" ry="2" />
+<text  x="703.03" y="463.5" ></text>
+</g>
+<g >
+<title>[unknown] (542,723,672 samples, 0.90%)</title><rect x="919.3" y="325" width="10.6" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="922.28" y="335.5" ></text>
+</g>
+<g >
+<title>[unknown] (6,778,591 samples, 0.01%)</title><rect x="40.8" y="101" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.76" y="111.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,252,564 samples, 0.02%)</title><rect x="376.7" y="277" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="379.67" y="287.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,191,712,292 samples, 1.98%)</title><rect x="648.2" y="437" width="23.4" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="651.23" y="447.5" >[..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (69,915,875 samples, 0.12%)</title><rect x="72.2" y="341" width="1.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="75.16" y="351.5" ></text>
+</g>
+<g >
+<title>[unknown] (10,541,707 samples, 0.02%)</title><rect x="377.0" y="309" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="379.95" y="319.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,250,201,418 samples, 2.07%)</title><rect x="818.6" y="421" width="24.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="821.62" y="431.5" >[..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (11,071,151,169 samples, 18.36%)</title><rect x="431.0" y="437" width="216.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.97" y="447.5" >[libcuda.so.570.148.08]</text>
+</g>
+<g >
+<title>cudaMemcpy (11,071,151,169 samples, 18.36%)</title><rect x="431.0" y="501" width="216.6" height="15.0" fill="rgb(246,192,46)" rx="2" ry="2" />
+<text  x="433.97" y="511.5" >cudaMemcpy</text>
+</g>
+<g >
+<title>[unknown] (10,464,864 samples, 0.02%)</title><rect x="951.4" y="229" width="0.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="954.45" y="239.5" ></text>
+</g>
+<g >
+<title>var_set_initial (6,018,021 samples, 0.01%)</title><rect x="40.4" y="373" width="0.1" height="15.0" fill="rgb(247,193,46)" rx="2" ry="2" />
+<text  x="43.42" y="383.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,109,763,426 samples, 1.84%)</title><rect x="18.3" y="421" width="21.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="21.33" y="431.5" >[..</text>
+</g>
+<g >
+<title>ucp_init (18,375,093 samples, 0.03%)</title><rect x="40.5" y="421" width="0.4" height="15.0" fill="rgb(214,43,10)" rx="2" ry="2" />
+<text  x="43.53" y="431.5" ></text>
+</g>
+<g >
+<title>getenv (6,018,021 samples, 0.01%)</title><rect x="40.4" y="325" width="0.1" height="15.0" fill="rgb(221,73,17)" rx="2" ry="2" />
+<text  x="43.42" y="335.5" ></text>
+</g>
+<g >
+<title>__memmove_avx_unaligned_erms (1,110,401,916 samples, 1.84%)</title><rect x="887.2" y="405" width="21.7" height="15.0" fill="rgb(205,0,0)" rx="2" ry="2" />
+<text  x="890.17" y="415.5" >_..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (10,254,317 samples, 0.02%)</title><rect x="1189.6" y="405" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1192.63" y="415.5" ></text>
+</g>
+<g >
+<title>clock_gettime@@GLIBC_2.17 (129,722,022 samples, 0.22%)</title><rect x="696.9" y="325" width="2.5" height="15.0" fill="rgb(250,209,50)" rx="2" ry="2" />
+<text  x="699.86" y="335.5" ></text>
+</g>
+<g >
+<title>__memmove_avx_unaligned_erms (6,483,188,738 samples, 10.75%)</title><rect x="1060.2" y="485" width="126.8" height="15.0" fill="rgb(205,0,0)" rx="2" ry="2" />
+<text  x="1063.17" y="495.5" >__memmove_avx_u..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="373" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="383.5" ></text>
+</g>
+<g >
+<title>[unknown] (647,429,386 samples, 1.07%)</title><rect x="418.1" y="421" width="12.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="421.12" y="431.5" ></text>
+</g>
+<g >
+<title>__c_mset16_avx (1,578,514,194 samples, 2.62%)</title><rect x="41.3" y="533" width="30.9" height="15.0" fill="rgb(241,165,39)" rx="2" ry="2" />
+<text  x="44.28" y="543.5" >__..</text>
+</g>
+<g >
+<title>append (143,011,325 samples, 0.24%)</title><rect x="376.7" y="469" width="2.8" height="15.0" fill="rgb(230,119,28)" rx="2" ry="2" />
+<text  x="379.67" y="479.5" ></text>
+</g>
+<g >
+<title>[unknown] (485,512,102 samples, 0.81%)</title><rect x="920.4" y="277" width="9.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="923.40" y="287.5" ></text>
+</g>
+<g >
+<title>[unknown] (689,506,094 samples, 1.14%)</title><rect x="938.2" y="405" width="13.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="941.16" y="415.5" ></text>
+</g>
+<g >
+<title>libcudart_static_141dba5462e92d2cffd1abc474df476c510a3a8c (14,835,072 samples, 0.02%)</title><rect x="379.5" y="421" width="0.3" height="15.0" fill="rgb(216,52,12)" rx="2" ry="2" />
+<text  x="382.47" y="431.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (69,915,875 samples, 0.12%)</title><rect x="72.2" y="325" width="1.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="75.16" y="335.5" ></text>
+</g>
+<g >
+<title>[unknown] (395,496,177 samples, 0.66%)</title><rect x="901.2" y="261" width="7.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="904.16" y="271.5" ></text>
+</g>
+<g >
+<title>_dl_start_final (44,297,242 samples, 0.07%)</title><rect x="1187.0" y="565" width="0.9" height="15.0" fill="rgb(252,216,51)" rx="2" ry="2" />
+<text  x="1190.02" y="575.5" ></text>
+</g>
+<g >
+<title>[unknown] (518,757,742 samples, 0.86%)</title><rect x="919.8" y="293" width="10.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="922.75" y="303.5" ></text>
+</g>
+<g >
+<title>[unknown] (50,311,282 samples, 0.08%)</title><rect x="429.8" y="389" width="1.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="432.80" y="399.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,835,072 samples, 0.02%)</title><rect x="379.5" y="309" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="382.47" y="319.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (11,071,151,169 samples, 18.36%)</title><rect x="431.0" y="421" width="216.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.97" y="431.5" >[libcuda.so.570.148.08]</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,835,072 samples, 0.02%)</title><rect x="379.5" y="325" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="382.47" y="335.5" ></text>
+</g>
+<g >
+<title>libcudart_static_e760a7280bc1af45ef561886abc194823c5edadb (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="533" width="1.2" height="15.0" fill="rgb(229,113,27)" rx="2" ry="2" />
+<text  x="1191.27" y="543.5" ></text>
+</g>
+<g >
+<title>ucm_set_event_handler (12,627,747 samples, 0.02%)</title><rect x="40.6" y="261" width="0.3" height="15.0" fill="rgb(209,21,5)" rx="2" ry="2" />
+<text  x="43.65" y="271.5" ></text>
+</g>
+<g >
+<title>[unknown] (391,125,197 samples, 0.65%)</title><rect x="835.4" y="245" width="7.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="838.43" y="255.5" ></text>
+</g>
+<g >
+<title>void cstone::sequenceGpu&lt;int&gt; (32,536,558 samples, 0.05%)</title><rect x="704.5" y="469" width="0.6" height="15.0" fill="rgb(241,168,40)" rx="2" ry="2" />
+<text  x="707.49" y="479.5" ></text>
+</g>
+<g >
+<title>[unknown] (731,341,105 samples, 1.21%)</title><rect x="872.9" y="197" width="14.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="875.86" y="207.5" ></text>
+</g>
+<g >
+<title>std::_Tuple_impl&lt;0ul, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt; &gt;::_Tuple_impl&lt;std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, void&gt; (1,537,117,096 samples, 2.55%)</title><rect x="813.0" y="453" width="30.1" height="15.0" fill="rgb(248,197,47)" rx="2" ry="2" />
+<text  x="816.01" y="463.5" >st..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (10,254,317 samples, 0.02%)</title><rect x="1189.6" y="357" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1192.63" y="367.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,005,946,695 samples, 8.30%)</title><rect x="715.0" y="357" width="98.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="718.01" y="367.5" >[unknown]</text>
+</g>
+<g >
+<title>[unknown] (342,665,731 samples, 0.57%)</title><rect x="902.2" y="229" width="6.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="905.20" y="239.5" ></text>
+</g>
+<g >
+<title>ucp_worker_create (6,224,017 samples, 0.01%)</title><rect x="40.9" y="453" width="0.1" height="15.0" fill="rgb(208,14,3)" rx="2" ry="2" />
+<text  x="43.89" y="463.5" ></text>
+</g>
+<g >
+<title>std::tuple&lt;std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt; &gt; read_dataset&lt;float&gt; (12,631,639,120 samples, 20.95%)</title><rect x="813.0" y="517" width="247.2" height="15.0" fill="rgb(205,3,0)" rx="2" ry="2" />
+<text  x="816.01" y="527.5" >std::tuple&lt;std::vector&lt;float, st..</text>
+</g>
+<g >
+<title>hwloc_x86_discover (13,443,688 samples, 0.02%)</title><rect x="41.0" y="405" width="0.3" height="15.0" fill="rgb(230,118,28)" rx="2" ry="2" />
+<text  x="44.01" y="415.5" ></text>
+</g>
+<g >
+<title>__libc_start_main@@GLIBC_2.34 (58,618,655,675 samples, 97.20%)</title><rect x="40.0" y="581" width="1147.0" height="15.0" fill="rgb(229,113,27)" rx="2" ry="2" />
+<text  x="43.04" y="591.5" >__libc_start_main@@GLIBC_2.34</text>
+</g>
+<g >
+<title>cudaStreamSynchronize (32,536,558 samples, 0.05%)</title><rect x="704.5" y="453" width="0.6" height="15.0" fill="rgb(217,58,14)" rx="2" ry="2" />
+<text  x="707.49" y="463.5" ></text>
+</g>
+<g >
+<title>ucp_worker_iface_open (6,224,017 samples, 0.01%)</title><rect x="40.9" y="421" width="0.1" height="15.0" fill="rgb(241,170,40)" rx="2" ry="2" />
+<text  x="43.89" y="431.5" ></text>
+</g>
+<g >
+<title>uct_cuda_ipc_md_open (5,747,346 samples, 0.01%)</title><rect x="40.5" y="325" width="0.1" height="15.0" fill="rgb(251,212,50)" rx="2" ry="2" />
+<text  x="43.53" y="335.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="501" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="511.5" ></text>
+</g>
+<g >
+<title>mca_pml_ucx_init (6,224,017 samples, 0.01%)</title><rect x="40.9" y="469" width="0.1" height="15.0" fill="rgb(239,160,38)" rx="2" ry="2" />
+<text  x="43.89" y="479.5" ></text>
+</g>
+<g >
+<title>std::vector&lt;float4, std::allocator&lt;float4&gt; &gt;::_M_default_initialize (5,510,866,753 samples, 9.14%)</title><rect x="705.1" y="485" width="107.9" height="15.0" fill="rgb(216,50,12)" rx="2" ry="2" />
+<text  x="708.13" y="495.5" >std::vector&lt;f..</text>
+</g>
+<g >
+<title>[unknown] (1,157,526,628 samples, 1.92%)</title><rect x="49.5" y="405" width="22.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="52.51" y="415.5" >[..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (195,257,217 samples, 0.32%)</title><rect x="700.7" y="341" width="3.8" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="703.67" y="351.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,535,331 samples, 0.05%)</title><rect x="647.6" y="421" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="650.60" y="431.5" ></text>
+</g>
+<g >
+<title>[unknown] (889,853,379 samples, 1.48%)</title><rect x="825.7" y="357" width="17.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="828.67" y="367.5" ></text>
+</g>
+<g >
+<title>processGpuVecGather (227,788,639 samples, 0.38%)</title><rect x="700.0" y="485" width="4.5" height="15.0" fill="rgb(228,105,25)" rx="2" ry="2" />
+<text  x="703.03" y="495.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (999,052,874 samples, 1.66%)</title><rect x="650.1" y="373" width="19.5" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="653.09" y="383.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (1,191,712,292 samples, 1.98%)</title><rect x="648.2" y="405" width="23.4" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="651.23" y="415.5" >[..</text>
+</g>
+<g >
+<title>[unknown] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="245" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="433.79" y="255.5" ></text>
+</g>
+<g >
+<title>libcudart_static_141dba5462e92d2cffd1abc474df476c510a3a8c (143,011,325 samples, 0.24%)</title><rect x="376.7" y="421" width="2.8" height="15.0" fill="rgb(216,52,12)" rx="2" ry="2" />
+<text  x="379.67" y="431.5" ></text>
+</g>
+<g >
+<title>[unknown] (8,182,743 samples, 0.01%)</title><rect x="812.8" y="245" width="0.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="815.80" y="255.5" ></text>
+</g>
+<g >
+<title>[unknown] (17,348,634 samples, 0.03%)</title><rect x="1186.7" y="261" width="0.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1189.69" y="271.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,106,196,348 samples, 8.47%)</title><rect x="960.1" y="405" width="99.9" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="963.09" y="415.5" >[unknown]</text>
+</g>
+<g >
+<title>opal_hwloc_base_get_topology (13,443,688 samples, 0.02%)</title><rect x="41.0" y="453" width="0.3" height="15.0" fill="rgb(208,15,3)" rx="2" ry="2" />
+<text  x="44.01" y="463.5" ></text>
+</g>
+<g >
+<title>[unknown] (86,327,168 samples, 0.14%)</title><rect x="644.0" y="213" width="1.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="647.00" y="223.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,536,558 samples, 0.05%)</title><rect x="704.5" y="309" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="707.49" y="319.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="389" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.79" y="399.5" ></text>
+</g>
+<g >
+<title>prepare (5,537,441,571 samples, 9.18%)</title><rect x="951.7" y="485" width="108.3" height="15.0" fill="rgb(212,32,7)" rx="2" ry="2" />
+<text  x="954.65" y="495.5" >prepare</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (14,835,072 samples, 0.02%)</title><rect x="379.5" y="341" width="0.3" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="382.47" y="351.5" ></text>
+</g>
+<g >
+<title>ucs_mmap_install_reloc (5,819,133 samples, 0.01%)</title><rect x="40.2" y="117" width="0.1" height="15.0" fill="rgb(229,113,27)" rx="2" ry="2" />
+<text  x="43.16" y="127.5" ></text>
+</g>
+<g >
+<title>H5Dread (8,487,547 samples, 0.01%)</title><rect x="1060.0" y="453" width="0.2" height="15.0" fill="rgb(205,1,0)" rx="2" ry="2" />
+<text  x="1063.00" y="463.5" ></text>
+</g>
+<g >
+<title>register_components (6,018,021 samples, 0.01%)</title><rect x="40.4" y="437" width="0.1" height="15.0" fill="rgb(219,64,15)" rx="2" ry="2" />
+<text  x="43.42" y="447.5" ></text>
+</g>
+<g >
+<title>_start (58,662,962,864 samples, 97.28%)</title><rect x="40.0" y="597" width="1147.9" height="15.0" fill="rgb(245,185,44)" rx="2" ry="2" />
+<text  x="43.04" y="607.5" >_start</text>
+</g>
+<g >
+<title>std::_Tuple_impl&lt;0ul, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;, std::vector&lt;float, std::allocator&lt;float&gt; &gt; &gt;::_Tuple_impl&lt;std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, std::vector&lt;float, std::allocator&lt;float&gt; &gt;&amp;, void&gt; (1,111,548,474 samples, 1.84%)</title><rect x="929.9" y="469" width="21.8" height="15.0" fill="rgb(248,197,47)" rx="2" ry="2" />
+<text  x="932.90" y="479.5" >s..</text>
+</g>
+<g >
+<title>[unknown] (621,412,820 samples, 1.03%)</title><rect x="917.7" y="373" width="12.2" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="920.74" y="383.5" ></text>
+</g>
+<g >
+<title>cudaStreamSynchronize (14,835,072 samples, 0.02%)</title><rect x="379.5" y="437" width="0.3" height="15.0" fill="rgb(217,58,14)" rx="2" ry="2" />
+<text  x="382.47" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (217,082,987 samples, 0.36%)</title><rect x="641.4" y="309" width="4.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="644.45" y="319.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="309" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="319.5" ></text>
+</g>
+<g >
+<title>progress_engine (19,256,559 samples, 0.03%)</title><rect x="1187.9" y="565" width="0.4" height="15.0" fill="rgb(213,37,8)" rx="2" ry="2" />
+<text  x="1190.89" y="575.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (227,788,639 samples, 0.38%)</title><rect x="700.0" y="437" width="4.5" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="703.03" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (1,005,118,197 samples, 1.67%)</title><rect x="867.5" y="261" width="19.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="870.51" y="271.5" ></text>
+</g>
+<g >
+<title>cudaStreamSynchronize (32,535,331 samples, 0.05%)</title><rect x="647.6" y="453" width="0.6" height="15.0" fill="rgb(217,58,14)" rx="2" ry="2" />
+<text  x="650.60" y="463.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,479,666,682 samples, 9.09%)</title><rect x="705.7" y="421" width="107.3" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="708.74" y="431.5" >[unknown]</text>
+</g>
+<g >
+<title>[unknown] (5,747,346 samples, 0.01%)</title><rect x="40.5" y="245" width="0.1" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="43.53" y="255.5" ></text>
+</g>
+<g >
+<title>cudaStreamSynchronize (227,788,639 samples, 0.38%)</title><rect x="700.0" y="469" width="4.5" height="15.0" fill="rgb(217,58,14)" rx="2" ry="2" />
+<text  x="703.03" y="479.5" ></text>
+</g>
+<g >
+<title>[unknown] (2,149,073,124 samples, 3.56%)</title><rect x="1018.0" y="261" width="42.0" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1020.95" y="271.5" >[un..</text>
+</g>
+<g >
+<title>[unknown] (3,356,567,575 samples, 5.57%)</title><rect x="1121.3" y="405" width="65.7" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1124.35" y="415.5" >[unknown]</text>
+</g>
+<g >
+<title>ucp_worker_add_resource_ifaces (6,224,017 samples, 0.01%)</title><rect x="40.9" y="437" width="0.1" height="15.0" fill="rgb(237,148,35)" rx="2" ry="2" />
+<text  x="43.89" y="447.5" ></text>
+</g>
+<g >
+<title>cudaMalloc (9,292,763 samples, 0.02%)</title><rect x="430.8" y="501" width="0.2" height="15.0" fill="rgb(219,67,16)" rx="2" ry="2" />
+<text  x="433.79" y="511.5" ></text>
+</g>
+<g >
+<title>opal_libevent2022_event_base_loop (17,026,960 samples, 0.03%)</title><rect x="1187.9" y="549" width="0.4" height="15.0" fill="rgb(241,167,40)" rx="2" ry="2" />
+<text  x="1190.94" y="559.5" ></text>
+</g>
+<g >
+<title>rte_init (13,443,688 samples, 0.02%)</title><rect x="41.0" y="485" width="0.3" height="15.0" fill="rgb(245,184,44)" rx="2" ry="2" />
+<text  x="44.01" y="495.5" ></text>
+</g>
+<g >
+<title>find_dyn_components (13,087,874 samples, 0.02%)</title><rect x="40.2" y="421" width="0.2" height="15.0" fill="rgb(237,147,35)" rx="2" ry="2" />
+<text  x="43.16" y="431.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="293" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.79" y="303.5" ></text>
+</g>
+<g >
+<title>libcudart_static_9407899f77e72732c379f97b41f83786677f8abb (69,915,875 samples, 0.12%)</title><rect x="72.2" y="517" width="1.3" height="15.0" fill="rgb(212,34,8)" rx="2" ry="2" />
+<text  x="75.16" y="527.5" ></text>
+</g>
+<g >
+<title>cudaDeviceSynchronize (1,191,712,292 samples, 1.98%)</title><rect x="648.2" y="485" width="23.4" height="15.0" fill="rgb(248,200,48)" rx="2" ry="2" />
+<text  x="651.23" y="495.5" >c..</text>
+</g>
+<g >
+<title>vector (1,110,401,916 samples, 1.84%)</title><rect x="887.2" y="437" width="21.7" height="15.0" fill="rgb(206,6,1)" rx="2" ry="2" />
+<text  x="890.17" y="447.5" >v..</text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (32,536,558 samples, 0.05%)</title><rect x="704.5" y="357" width="0.6" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="707.49" y="367.5" ></text>
+</g>
+<g >
+<title>runner (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="597" width="1.2" height="15.0" fill="rgb(211,28,6)" rx="2" ry="2" />
+<text  x="1191.27" y="607.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="389" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="399.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (9,292,763 samples, 0.02%)</title><rect x="430.8" y="421" width="0.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="433.79" y="431.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (64,798,984 samples, 0.11%)</title><rect x="1188.3" y="437" width="1.2" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="1191.27" y="447.5" ></text>
+</g>
+<g >
+<title>[unknown] (894,580,817 samples, 1.48%)</title><rect x="869.7" y="229" width="17.5" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="872.67" y="239.5" ></text>
+</g>
+<g >
+<title>[unknown] (5,302,107,249 samples, 8.79%)</title><rect x="709.2" y="389" width="103.8" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="712.21" y="399.5" >[unknown]</text>
+</g>
+<g >
+<title>[unknown] (22,753,029 samples, 0.04%)</title><rect x="908.5" y="197" width="0.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="911.45" y="207.5" ></text>
+</g>
+<g >
+<title>[libcuda.so.570.148.08] (910,440,279 samples, 1.51%)</title><rect x="679.0" y="277" width="17.9" height="15.0" fill="rgb(205,2,0)" rx="2" ry="2" />
+<text  x="682.04" y="287.5" ></text>
+</g>
+<g >
+<title>[unknown] (20,205,057 samples, 0.03%)</title><rect x="1059.6" y="229" width="0.4" height="15.0" fill="rgb(210,24,5)" rx="2" ry="2" />
+<text  x="1062.61" y="239.5" ></text>
+</g>
+</g>
+</svg>
